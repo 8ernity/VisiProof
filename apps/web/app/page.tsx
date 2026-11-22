@@ -1,127 +1,338 @@
 "use client";
 
-import React, { useEffect, useState } from "react";
-import { fetchHealth } from "../lib/api";
+import React, { useEffect, useState, useCallback, useRef } from "react";
+import { motion, AnimatePresence } from "framer-motion";
+import Sidebar, { NavViewId } from "../components/Sidebar";
+import Navbar from "../components/Navbar";
+import SettingsView from "../components/SettingsView";
+import GeneratorView from "../components/GeneratorView";
+import ExplorerView from "../components/ExplorerView";
+import EvaluationView from "../components/EvaluationView";
+import ResultsView from "../components/ResultsView";
+import DashboardView from "../components/DashboardView";
+import {
+  fetchHealth,
+  fetchRuns,
+  RunSummary,
+} from "../lib/api";
 
-const PLANNED_PAGES = [
-  { id: "dashboard", name: "Dashboard", description: "Benchmark analytics overview, task counts, and evaluation metrics." },
-  { id: "generator", name: "Generate Dataset", description: "Dataset synthesis configuration, defect parameters, and preview." },
-  { id: "explorer", name: "Dataset Explorer", description: "Visual inspection grid, challenge images, and JSONL/Parquet export." },
-  { id: "reviewer", name: "Review & Verify", description: "Authorized reviewer drawer with instance mask and bounding box toggles." },
-  { id: "evaluation", name: "Model Evaluation", description: "Multimodal model API benchmarking (GPT-4o, Claude 3.5 Sonnet, Gemini 1.5 Pro)." },
-  { id: "results", name: "Results & Analysis", description: "Accuracy charts, failure analysis, and error classification." },
-  { id: "settings", name: "Settings", description: "Backend connection, reviewer authentication keys, and documentation links." },
-];
+const REVIEWER_KEY_STORAGE = "visiproof_reviewer_key";
+const API_KEY_STORAGE = "visiproof_openrouter_key";
+const FORMAT_STORAGE = "visiproof_default_format";
+const THEME_STORAGE = "visiproof_theme";
 
-export default function StarterPage() {
-  const [healthStatus, setHealthStatus] = useState<"connecting" | "online" | "offline">("connecting");
-  const [activeTab, setActiveTab] = useState<string>("dashboard");
+export default function MainPage() {
+  const [activeView, setActiveView] = useState<NavViewId>("dashboard");
+  const [mobileSidebarOpen, setMobileSidebarOpen] = useState(false);
+  const [theme, setTheme] = useState<"light" | "dark">("light");
+
+  // Lifted Shared State
+  const [runs, setRuns] = useState<RunSummary[]>([]);
+  const [selectedRunId, setSelectedRunId] = useState<string | null>(null);
+  const [isRefreshingRuns, setIsRefreshingRuns] = useState(false);
+  const [health, setHealth] = useState<"online" | "connecting" | "offline">("connecting");
+  const [reviewerKey, setReviewerKey] = useState<string>("");
+  const [apiKeyOverride, setApiKeyOverride] = useState<string>("");
+  const [defaultFormat, setDefaultFormat] = useState<"jsonl" | "parquet">("jsonl");
+  const [activeEvaluationId, setActiveEvaluationId] = useState<string | null>(null);
+
+  // Main scrollable workspace container ref
+  const mainRef = useRef<HTMLElement>(null);
+
+  // Smoothly scroll workspace container back to top: 0 when activeView changes
+  useEffect(() => {
+    mainRef.current?.scrollTo({ top: 0, behavior: "smooth" });
+  }, [activeView]);
+
+  // Initialize theme from localStorage or system preference
+  useEffect(() => {
+    try {
+      const storedTheme = localStorage.getItem(THEME_STORAGE) as "light" | "dark" | null;
+      if (storedTheme === "light" || storedTheme === "dark") {
+        setTheme(storedTheme);
+        if (storedTheme === "dark") {
+          document.documentElement.classList.add("dark");
+          document.documentElement.setAttribute("data-theme", "dark");
+        } else {
+          document.documentElement.classList.remove("dark");
+          document.documentElement.setAttribute("data-theme", "light");
+        }
+      } else {
+        const prefersDark = window.matchMedia("(prefers-color-scheme: dark)").matches;
+        const initial = prefersDark ? "dark" : "light";
+        setTheme(initial);
+        if (prefersDark) {
+          document.documentElement.classList.add("dark");
+          document.documentElement.setAttribute("data-theme", "dark");
+        }
+      }
+    } catch {}
+  }, []);
+
+  // Buttery-smooth View Transitions API Theme Switcher with circular expansion
+  const toggleTheme = useCallback((e?: React.MouseEvent) => {
+    if (typeof window === "undefined" || typeof document === "undefined") return;
+
+    const nextTheme: "light" | "dark" = theme === "dark" ? "light" : "dark";
+    const isDark = nextTheme === "dark";
+    const doc = document;
+    const hasViewTransition = typeof (doc as any).startViewTransition === "function";
+
+    if (hasViewTransition) {
+      const x = e ? e.clientX : window.innerWidth / 2;
+      const y = e ? e.clientY : window.innerHeight / 2;
+      const endRadius = Math.hypot(
+        Math.max(x, window.innerWidth - x),
+        Math.max(y, window.innerHeight - y)
+      );
+
+      const transition = (doc as any).startViewTransition(() => {
+        if (isDark) {
+          doc.documentElement.classList.add("dark");
+          doc.documentElement.setAttribute("data-theme", "dark");
+        } else {
+          doc.documentElement.classList.remove("dark");
+          doc.documentElement.setAttribute("data-theme", "light");
+        }
+        setTheme(nextTheme);
+        try {
+          localStorage.setItem(THEME_STORAGE, nextTheme);
+        } catch {}
+      });
+
+      transition.ready.then(() => {
+        doc.documentElement.animate(
+          {
+            clipPath: [
+              `circle(0px at ${x}px ${y}px)`,
+              `circle(${endRadius}px at ${x}px ${y}px)`,
+            ],
+          },
+          {
+            duration: 480,
+            easing: "cubic-bezier(0.22, 1, 0.36, 1)",
+            pseudoElement: "::view-transition-new(root)",
+          }
+        );
+      });
+    } else {
+      // Fallback transition class
+      doc.documentElement.classList.add("theme-transitioning");
+      if (isDark) {
+        doc.documentElement.classList.add("dark");
+        doc.documentElement.setAttribute("data-theme", "dark");
+      } else {
+        doc.documentElement.classList.remove("dark");
+        doc.documentElement.setAttribute("data-theme", "light");
+      }
+      setTheme(nextTheme);
+      try {
+        localStorage.setItem(THEME_STORAGE, nextTheme);
+      } catch {}
+      setTimeout(() => {
+        doc.documentElement.classList.remove("theme-transitioning");
+      }, 350);
+    }
+  }, [theme]);
+
+  // Load session storage settings on mount
+  useEffect(() => {
+    try {
+      const storedReviewerKey = sessionStorage.getItem(REVIEWER_KEY_STORAGE);
+      if (storedReviewerKey) setReviewerKey(storedReviewerKey);
+
+      const storedApiKey = sessionStorage.getItem(API_KEY_STORAGE);
+      if (storedApiKey) setApiKeyOverride(storedApiKey);
+
+      const storedFormat = sessionStorage.getItem(FORMAT_STORAGE) as "jsonl" | "parquet" | null;
+      if (storedFormat === "jsonl" || storedFormat === "parquet") {
+        setDefaultFormat(storedFormat);
+      }
+    } catch {}
+  }, []);
+
+  const handleUpdateReviewerKey = useCallback((key: string) => {
+    setReviewerKey(key);
+    try {
+      if (key) {
+        sessionStorage.setItem(REVIEWER_KEY_STORAGE, key);
+      } else {
+        sessionStorage.removeItem(REVIEWER_KEY_STORAGE);
+      }
+    } catch {}
+  }, []);
+
+  const handleUpdateApiKeyOverride = useCallback((key: string) => {
+    setApiKeyOverride(key);
+    try {
+      if (key) {
+        sessionStorage.setItem(API_KEY_STORAGE, key);
+      } else {
+        sessionStorage.removeItem(API_KEY_STORAGE);
+      }
+    } catch {}
+  }, []);
+
+  const handleUpdateDefaultFormat = useCallback((format: "jsonl" | "parquet") => {
+    setDefaultFormat(format);
+    try {
+      sessionStorage.setItem(FORMAT_STORAGE, format);
+    } catch {}
+  }, []);
+
+  const checkHealth = useCallback(async () => {
+    try {
+      await fetchHealth();
+      setHealth("online");
+    } catch {
+      setHealth("offline");
+    }
+  }, []);
+
+  const refreshRuns = useCallback(async () => {
+    setIsRefreshingRuns(true);
+    try {
+      const list = await fetchRuns();
+      setRuns(list);
+      if (list.length > 0) {
+        setSelectedRunId((prev) => {
+          if (!prev || !list.some((r) => r.run_id === prev)) {
+            return list[0].run_id;
+          }
+          return prev;
+        });
+      }
+    } catch {
+    } finally {
+      setIsRefreshingRuns(false);
+    }
+  }, []);
 
   useEffect(() => {
     checkHealth();
-  }, []);
-
-  const checkHealth = async () => {
-    try {
-      await fetchHealth();
-      setHealthStatus("online");
-    } catch {
-      setHealthStatus("offline");
-    }
-  };
+    refreshRuns();
+    const interval = setInterval(checkHealth, 30000);
+    return () => clearInterval(interval);
+  }, [checkHealth, refreshRuns]);
 
   return (
-    <main className="min-h-screen bg-[#130B33] text-white flex flex-col justify-between p-6 sm:p-12 font-sans">
-      <div className="max-w-4xl mx-auto w-full space-y-8">
-        {/* Header Header */}
-        <header className="border-b border-[#382873] pb-6 flex flex-col sm:flex-row sm:items-center sm:justify-between gap-4">
-          <div>
-            <div className="flex items-center gap-3">
-              <div className="w-10 h-10 rounded-xl bg-gradient-to-tr from-[#6D3BF5] to-[#2589FF] flex items-center justify-center font-bold text-white text-xl shadow-lg">
-                VP
-              </div>
-              <h1 className="text-3xl font-extrabold tracking-tight">VisiProof AI</h1>
-            </div>
-            <p className="text-sm font-medium text-[#9E95C2] mt-1 italic">
-              Frontend development assigned to Member 3.
-            </p>
-          </div>
+    <div className="h-screen w-screen overflow-hidden flex bg-[var(--bg-outer)] p-2 sm:p-3 lg:p-3.5 gap-3 lg:gap-3.5 relative select-none">
+      {/* Detached Floating Dark Pill Rail */}
+      <Sidebar
+        activeView={activeView}
+        onViewChange={(v) => setActiveView(v)}
+        mobileOpen={mobileSidebarOpen}
+        onCloseMobile={() => setMobileSidebarOpen(false)}
+        health={health}
+        runsCount={runs.length}
+        reviewerKey={reviewerKey}
+        theme={theme}
+        onToggleTheme={toggleTheme}
+      />
 
-          <div className="flex items-center gap-2">
-            <span
-              className={`inline-block w-2.5 h-2.5 rounded-full ${
-                healthStatus === "online"
-                  ? "bg-emerald-400 animate-pulse"
-                  : healthStatus === "connecting"
-                  ? "bg-amber-400"
-                  : "bg-rose-500"
-              }`}
-            />
-            <span className="text-xs font-semibold text-[#E2DFF0]">
-              Backend API: {healthStatus === "online" ? "Online (127.0.0.1:8000)" : healthStatus === "connecting" ? "Connecting..." : "Offline"}
-            </span>
-          </div>
-        </header>
+      {/* Main Bento Workspace Canvas */}
+      <div className="flex-1 flex flex-col h-full min-w-0 overflow-hidden bg-[var(--bg-workspace)] rounded-2xl border border-black/[0.05] dark:border-white/[0.08] shadow-[0_1px_3px_rgba(0,0,0,0.02)]">
+        {/* Top Airy Inline Navbar */}
+        <Navbar
+          activeView={activeView}
+          onOpenMobileSidebar={() => setMobileSidebarOpen(true)}
+          runs={runs}
+          selectedRunId={selectedRunId}
+          onSelectRunId={(id) => setSelectedRunId(id)}
+          onRefreshRuns={refreshRuns}
+          reviewerKey={reviewerKey}
+          onUpdateReviewerKey={handleUpdateReviewerKey}
+          health={health}
+          isRefreshingRuns={isRefreshingRuns}
+          theme={theme}
+          onToggleTheme={toggleTheme}
+        />
 
-        {/* Project Scope Banner */}
-        <section className="bg-[#261858] border border-[#382873] rounded-2xl p-6 shadow-xl space-y-3">
-          <div className="flex items-center justify-between">
-            <h2 className="text-lg font-bold text-[#E2DFF0]">Innodata Hackathon Track 2 — Visual Task Factory</h2>
-            <span className="px-3 py-1 bg-[#6D3BF5]/30 border border-[#6D3BF5] text-[#E2DFF0] rounded-full text-xs font-semibold">
-              Team Starter Split
-            </span>
-          </div>
-          <p className="text-sm text-[#9E95C2] leading-relaxed">
-            Welcome to the modular VisiProof AI starter repository. The Core Platform, FastAPI backend, SQLite storage, dataset export,
-            and multimodal evaluation infrastructure are preserved and running. Frontend UI views and Computer Vision procedural defect engines
-            are modularized for independent team development.
-          </p>
-        </section>
+        {/* Scrollable Bento Workspace View Container */}
+        <main
+          ref={mainRef}
+          className="flex-1 overflow-y-auto px-4 sm:px-6 lg:px-8 2xl:px-10 py-5 sm:py-6"
+        >
+          <AnimatePresence mode="wait" initial={false}>
+            <motion.div
+              key={activeView}
+              initial={{ opacity: 0, y: 12, scale: 0.992 }}
+              animate={{ opacity: 1, y: 0, scale: 1 }}
+              exit={{ opacity: 0, y: -8, scale: 0.995 }}
+              transition={{ duration: 0.22, ease: [0.22, 1, 0.36, 1] }}
+              className="w-full"
+            >
+              {activeView === "dashboard" && (
+                <DashboardView
+                  runs={runs}
+                  onSelectRunId={(id) => setSelectedRunId(id)}
+                  onNavigate={(v) => setActiveView(v)}
+                  onRefreshRuns={refreshRuns}
+                  reviewerKey={reviewerKey}
+                />
+              )}
 
-        {/* Planned Pages Placeholder Navigation */}
-        <section className="space-y-4">
-          <h3 className="text-sm font-bold uppercase tracking-wider text-[#9E95C2]">
-            Planned Application Views (Member 3 Scope)
-          </h3>
-          <div className="grid grid-cols-1 md:grid-cols-2 gap-3">
-            {PLANNED_PAGES.map((page) => (
-              <div
-                key={page.id}
-                onClick={() => setActiveTab(page.id)}
-                className={`p-4 rounded-xl border transition-all cursor-pointer ${
-                  activeTab === page.id
-                    ? "bg-[#6D3BF5]/20 border-[#6D3BF5] shadow-lg"
-                    : "bg-[#1D114A] border-[#382873] hover:border-[#6D3BF5]/60 hover:bg-[#261858]"
-                }`}
-              >
-                <div className="flex items-center justify-between mb-1">
-                  <h4 className="font-semibold text-sm text-[#E2DFF0]">{page.name}</h4>
-                  <span className="text-[10px] font-mono uppercase px-2 py-0.5 rounded bg-black/30 text-[#9E95C2]">
-                    Pending UI
-                  </span>
-                </div>
-                <p className="text-xs text-[#9E95C2] leading-normal">{page.description}</p>
-              </div>
-            ))}
-          </div>
-        </section>
+              {activeView === "generator" && (
+                <GeneratorView
+                  onSuccess={(newRunId) => {
+                    setSelectedRunId(newRunId);
+                  }}
+                  onNavigateToExplorer={() => setActiveView("explorer")}
+                  defaultFormat={defaultFormat}
+                  onRefreshRuns={refreshRuns}
+                />
+              )}
 
-        {/* Integration Instructions Card */}
-        <section className="bg-[#1D114A] border border-[#382873] rounded-xl p-5 space-y-2 text-xs text-[#9E95C2]">
-          <h4 className="font-bold text-[#E2DFF0] text-sm">Developer Quick-Links for Member 3:</h4>
-          <ul className="list-disc list-inside space-y-1">
-            <li>API Client: <code className="text-[#6D3BF5] font-mono">apps/web/lib/api.ts</code> (pre-configured typed endpoints)</li>
-            <li>Tailwind Config & Theme Tokens: <code className="text-[#6D3BF5] font-mono">apps/web/tailwind.config.js</code></li>
-            <li>API Documentation: <a href="http://127.0.0.1:8000/docs" target="_blank" rel="noreferrer" className="text-cyan-400 hover:underline">http://127.0.0.1:8000/docs</a></li>
-            <li>Team Handoff Contract: <code className="text-[#6D3BF5] font-mono">docs/team/MEMBER_3_FRONTEND_TASKS.md</code></li>
-          </ul>
-        </section>
+              {activeView === "explorer" && (
+                <ExplorerView
+                  selectedRunId={selectedRunId}
+                  onOpenGenerator={() => setActiveView("generator")}
+                  reviewerKey={reviewerKey}
+                  onUpdateReviewerKey={handleUpdateReviewerKey}
+                />
+              )}
+
+              {activeView === "evaluation" && (
+                <EvaluationView
+                  selectedRunId={selectedRunId}
+                  runs={runs}
+                  apiKeyOverride={apiKeyOverride}
+                  reviewerKey={reviewerKey}
+                  onNavigateToResults={(evalId) => {
+                    setActiveEvaluationId(evalId);
+                    setActiveView("results");
+                  }}
+                  onOpenGenerator={() => setActiveView("generator")}
+                />
+              )}
+
+              {activeView === "results" && (
+                <ResultsView
+                  selectedRunId={selectedRunId}
+                  activeEvaluationId={activeEvaluationId}
+                  onSelectEvaluationId={(id) => setActiveEvaluationId(id)}
+                  onOpenEvaluation={() => setActiveView("evaluation")}
+                />
+              )}
+
+              {activeView === "settings" && (
+                <SettingsView
+                  reviewerKey={reviewerKey}
+                  onUpdateReviewerKey={handleUpdateReviewerKey}
+                  apiKeyOverride={apiKeyOverride}
+                  onUpdateApiKeyOverride={handleUpdateApiKeyOverride}
+                  defaultFormat={defaultFormat}
+                  onUpdateDefaultFormat={handleUpdateDefaultFormat}
+                  health={health}
+                  totalRuns={runs.length}
+                  theme={theme}
+                  onToggleTheme={toggleTheme}
+                />
+              )}
+            </motion.div>
+          </AnimatePresence>
+        </main>
       </div>
-
-      {/* Footer */}
-      <footer className="mt-12 text-center text-xs text-[#9E95C2]/60 border-t border-[#382873]/40 pt-4">
-        VisiProof AI • Innodata Hackathon Track 2 • Modular Starter Baseline
-      </footer>
-    </main>
+    </div>
   );
 }
