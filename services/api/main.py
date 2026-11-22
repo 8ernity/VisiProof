@@ -54,6 +54,15 @@ app.include_router(runs.router)
 app.include_router(evaluations.router)
 
 
+@app.exception_handler(NotImplementedError)
+async def not_implemented_exception_handler(request: Request, exc: NotImplementedError):
+    """Return HTTP 503 Service Unavailable for modules pending teammate implementation."""
+    return JSONResponse(
+        status_code=503,
+        content={"detail": f"Service Unavailable: {str(exc)}"},
+    )
+
+
 @app.exception_handler(Exception)
 async def global_exception_handler(request: Request, exc: Exception):
     """Sanitize internal errors to prevent secret leakage in tracebacks."""

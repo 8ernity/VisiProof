@@ -317,12 +317,11 @@ def test_resource_exhaustion_dimensions_rejected():
 def test_evidence_refs_leakage_prevented_in_public_export():
     """Security verification: Public task records must have empty evidence_refs to prevent instance count leakage."""
     spec = {
-        "family": "manufacturing_defects",
-        "task_types": ["counting"],
-        "difficulty_levels": [2],
+        "family": "charts",
+        "task_types": ["order_statistic_label"],
+        "difficulty_levels": [1],
         "count": 2,
         "seed": 77,
-        "defect_options": {"min_instances": 2, "max_instances": 2}
     }
     create_resp = client.post("/api/v1/runs", json=spec)
     assert create_resp.status_code == 200
@@ -338,8 +337,10 @@ def test_evidence_refs_leakage_prevented_in_public_export():
     export_resp = client.get(f"/api/v1/runs/{run_id}/export?include_answer_key=false&format=jsonl")
     assert export_resp.status_code == 200
     with zipfile.ZipFile(io.BytesIO(export_resp.content)) as zf:
-        tasks_lines = zf.read("tasks.jsonl").decode("utf-8").strip().split("\n")
-        for line in tasks_lines:
-            t = json.loads(line)
-            assert t.get("evidence_refs") == [], "Public tasks.jsonl must not contain evidence_refs revealing defect counts"
+        content = zf.read("tasks.jsonl").decode("utf-8").strip()
+        assert len(content) > 0, "Exported tasks.jsonl must not be empty"
+        for line in content.split("\n"):
+            if line.strip():
+                t = json.loads(line.strip())
+                assert t.get("evidence_refs") == [], "Public tasks.jsonl must not contain evidence_refs revealing defect counts"
 

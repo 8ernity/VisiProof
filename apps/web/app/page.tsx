@@ -1,276 +1,127 @@
 "use client";
 
 import React, { useEffect, useState } from "react";
-import { Sidebar } from "../components/Sidebar";
-import { DashboardView } from "../components/DashboardView";
-import { GeneratorView } from "../components/GeneratorView";
-import { ExplorerView } from "../components/ExplorerView";
-import { EvaluationView } from "../components/EvaluationView";
-import { ResultsView } from "../components/ResultsView";
-import { Track2InfoModal } from "../components/Track2InfoModal";
-import { fetchHealth, fetchRuns, RunSummary } from "../lib/api";
-import { KeyRound } from "lucide-react";
+import { fetchHealth } from "../lib/api";
 
-export default function Home() {
+const PLANNED_PAGES = [
+  { id: "dashboard", name: "Dashboard", description: "Benchmark analytics overview, task counts, and evaluation metrics." },
+  { id: "generator", name: "Generate Dataset", description: "Dataset synthesis configuration, defect parameters, and preview." },
+  { id: "explorer", name: "Dataset Explorer", description: "Visual inspection grid, challenge images, and JSONL/Parquet export." },
+  { id: "reviewer", name: "Review & Verify", description: "Authorized reviewer drawer with instance mask and bounding box toggles." },
+  { id: "evaluation", name: "Model Evaluation", description: "Multimodal model API benchmarking (GPT-4o, Claude 3.5 Sonnet, Gemini 1.5 Pro)." },
+  { id: "results", name: "Results & Analysis", description: "Accuracy charts, failure analysis, and error classification." },
+  { id: "settings", name: "Settings", description: "Backend connection, reviewer authentication keys, and documentation links." },
+];
+
+export default function StarterPage() {
+  const [healthStatus, setHealthStatus] = useState<"connecting" | "online" | "offline">("connecting");
   const [activeTab, setActiveTab] = useState<string>("dashboard");
-  const [runs, setRuns] = useState<RunSummary[]>([]);
-  const [selectedRunId, setSelectedRunId] = useState<string>("");
-  const [activeEvaluationId, setActiveEvaluationId] = useState<string>("");
-  const [healthStatus, setHealthStatus] = useState<"ok" | "error" | "loading">("loading");
-  const [showSpecsModal, setShowSpecsModal] = useState<boolean>(false);
-  const [showReviewerModal, setShowReviewerModal] = useState<boolean>(false);
-  const [reviewerKey, setReviewerKey] = useState<string>("");
-  const [inputKey, setInputKey] = useState<string>("");
-  const [isMobileOpen, setIsMobileOpen] = useState<boolean>(false);
 
   useEffect(() => {
     checkHealth();
-    loadRuns();
-
-    const interval = setInterval(() => {
-      checkHealth();
-    }, 4000);
-
-    const onFocus = () => {
-      checkHealth();
-      loadRuns();
-    };
-    window.addEventListener("focus", onFocus);
-
-    return () => {
-      clearInterval(interval);
-      window.removeEventListener("focus", onFocus);
-    };
   }, []);
 
   const checkHealth = async () => {
     try {
       await fetchHealth();
-      setHealthStatus("ok");
+      setHealthStatus("online");
     } catch {
-      setHealthStatus("error");
+      setHealthStatus("offline");
     }
-  };
-
-  const loadRuns = async () => {
-    try {
-      const runList = await fetchRuns();
-      setRuns(runList);
-      if (runList.length > 0 && !selectedRunId) {
-        setSelectedRunId(runList[0].run_id);
-      }
-    } catch {
-      // Runs might be empty on initial start
-    }
-  };
-
-  const handleRunCreated = async (newRunId: string) => {
-    await loadRuns();
-    setSelectedRunId(newRunId);
-    setActiveTab("explorer");
-  };
-
-  const handleEvaluationSelected = (evalId: string) => {
-    setActiveEvaluationId(evalId);
-    setActiveTab("results");
   };
 
   return (
-    <div className="h-screen w-full flex flex-col lg:flex-row bg-sidebar-bg font-body antialiased overflow-hidden">
-      {/* Mobile Top Header */}
-      <header className="lg:hidden flex items-center justify-between px-gutter-md py-gutter-md bg-sidebar-bg text-light-on-primary border-b border-sidebar-border z-40 shrink-0">
-        <div
-          onClick={() => {
-            setActiveTab("dashboard");
-            setIsMobileOpen(false);
-          }}
-          className="flex items-center gap-gutter-sm cursor-pointer"
-        >
-          <svg aria-hidden="true" fill="none" height="28" viewBox="0 0 32 32" width="28">
-            <path d="M16 3L28 9.5L16 16L4 9.5L16 3Z" fill="#A78BFA"></path>
-            <path d="M4 15.5L16 22L28 15.5" stroke="#7C3AED" strokeLinecap="round" strokeLinejoin="round" strokeWidth="3"></path>
-            <path d="M4 21.5L16 28L28 21.5" stroke="#6D3BF5" strokeLinecap="round" strokeLinejoin="round" strokeWidth="3"></path>
-          </svg>
-          <span className="font-headline text-headline-sm text-light-on-primary" data-design-text-token="headline-sm">
-            VisiProof AI
-          </span>
-        </div>
-        <button
-          aria-label="Toggle navigation"
-          className="inline-flex items-center justify-center w-10 h-10 rounded-md bg-sidebar-card text-sidebar-text border border-sidebar-border cursor-pointer"
-          onClick={() => setIsMobileOpen(!isMobileOpen)}
-          type="button"
-        >
-          <span aria-hidden="true" className="material-symbols-outlined text-[22px]">
-            {isMobileOpen ? "close" : "menu"}
-          </span>
-        </button>
-      </header>
-
-      {/* Persistent Left Sidebar */}
-      <Sidebar
-        activeTab={activeTab}
-        setActiveTab={setActiveTab}
-        onOpenSpecs={() => setShowSpecsModal(true)}
-        onOpenReviewer={() => {
-          setInputKey(reviewerKey);
-          setShowReviewerModal(true);
-        }}
-        reviewerKey={reviewerKey}
-        isMobileOpen={isMobileOpen}
-        setIsMobileOpen={setIsMobileOpen}
-      />
-
-      {/* Main Analytical Workspace */}
-      <main className="flex-1 h-full min-h-0 min-w-0 overflow-y-auto bg-light-background text-light-on-background lg:rounded-l-xl px-gutter-md py-gutter-lg lg:px-gutter-xl lg:py-gutter-lg flex flex-col gap-gutter-lg">
-        {activeTab === "dashboard" && (
-          <DashboardView
-            onNavigate={(tab) => setActiveTab(tab)}
-            runs={runs}
-            onOpenReviewer={() => {
-              setInputKey(reviewerKey);
-              setShowReviewerModal(true);
-            }}
-          />
-        )}
-
-        {activeTab === "generator" && (
-          <GeneratorView onRunCreated={handleRunCreated} />
-        )}
-
-        {activeTab === "explorer" && (
-          selectedRunId ? (
-            <ExplorerView runId={selectedRunId} reviewerKey={reviewerKey} />
-          ) : (
-            <div className="bg-light-surface border border-light-outline-variant rounded-lg p-12 text-center max-w-xl mx-auto my-12 shadow-sm">
-              <h3 className="font-headline font-bold text-light-on-surface text-base">No Benchmark Runs Available</h3>
-              <p className="font-body text-xs text-light-on-surface-variant mt-2">
-                Generate a benchmark dataset first using the Generate Dataset tab.
-              </p>
-              <button
-                onClick={() => setActiveTab("generator")}
-                className="mt-5 px-6 py-2.5 text-xs font-label font-semibold rounded bg-brand-violet hover:bg-brand-violet-hover text-light-on-primary transition-colors cursor-pointer"
-              >
-                Go to Generator
-              </button>
-            </div>
-          )
-        )}
-
-        {activeTab === "evaluator" && (
-          selectedRunId ? (
-            <EvaluationView
-              runId={selectedRunId}
-              onEvaluationSelected={handleEvaluationSelected}
-              reviewerKey={reviewerKey}
-            />
-          ) : (
-            <div className="bg-light-surface border border-light-outline-variant rounded-lg p-12 text-center max-w-xl mx-auto my-12 shadow-sm">
-              <h3 className="font-headline font-bold text-light-on-surface text-base">No Benchmark Runs Selected</h3>
-              <p className="font-body text-xs text-light-on-surface-variant mt-2">
-                Please generate or select a benchmark dataset first.
-              </p>
-              <button
-                onClick={() => setActiveTab("generator")}
-                className="mt-5 px-6 py-2.5 text-xs font-label font-semibold rounded bg-brand-violet hover:bg-brand-violet-hover text-light-on-primary transition-colors cursor-pointer"
-              >
-                Go to Generator
-              </button>
-            </div>
-          )
-        )}
-
-        {activeTab === "results" && (
-          activeEvaluationId ? (
-            <ResultsView evaluationId={activeEvaluationId} />
-          ) : (
-            <div className="bg-light-surface border border-light-outline-variant rounded-lg p-12 text-center max-w-xl mx-auto my-12 shadow-sm">
-              <h3 className="font-headline font-bold text-light-on-surface text-base">No Evaluation Selected</h3>
-              <p className="font-body text-xs text-light-on-surface-variant mt-2">
-                Run a model evaluation from the Model Evaluation tab to view granular analysis.
-              </p>
-              <button
-                onClick={() => setActiveTab("evaluator")}
-                className="mt-5 px-6 py-2.5 text-xs font-label font-semibold rounded bg-brand-violet hover:bg-brand-violet-hover text-light-on-primary transition-colors cursor-pointer"
-              >
-                Go to Evaluation
-              </button>
-            </div>
-          )
-        )}
-
-        {/* Global Footer */}
-        <footer className="pt-gutter-md border-t border-light-outline-variant/60 flex flex-wrap items-center justify-between text-xs text-light-on-surface-variant gap-2 mt-auto">
-          <div className="flex items-center space-x-2">
-            <span className="font-headline font-semibold text-light-on-surface">VisiProof AI</span>
-            <span>•</span>
-            <span>Visual Task Factory for Manufacturing AI</span>
-          </div>
+    <main className="min-h-screen bg-[#130B33] text-white flex flex-col justify-between p-6 sm:p-12 font-sans">
+      <div className="max-w-4xl mx-auto w-full space-y-8">
+        {/* Header Header */}
+        <header className="border-b border-[#382873] pb-6 flex flex-col sm:flex-row sm:items-center sm:justify-between gap-4">
           <div>
-            <button
-              onClick={() => setShowSpecsModal(true)}
-              className="text-brand-violet hover:underline transition-colors font-medium cursor-pointer"
-            >
-              System Specifications &amp; Architecture
-            </button>
-          </div>
-        </footer>
-      </main>
-
-      {/* Reviewer Credentials Modal */}
-      {showReviewerModal && (
-        <div className="fixed inset-0 bg-slate-900/60 backdrop-blur-xs flex items-center justify-center z-50 p-4">
-          <div className="bg-light-surface border border-light-outline-variant rounded-xl p-6 max-w-sm w-full shadow-2xl">
-            <div className="flex items-center space-x-2.5 mb-2 text-light-on-surface">
-              <div className="w-8 h-8 rounded-lg bg-icon-lavender-bg flex items-center justify-center text-brand-violet">
-                <KeyRound className="w-4 h-4" />
+            <div className="flex items-center gap-3">
+              <div className="w-10 h-10 rounded-xl bg-gradient-to-tr from-[#6D3BF5] to-[#2589FF] flex items-center justify-center font-bold text-white text-xl shadow-lg">
+                VP
               </div>
-              <h3 className="text-sm font-headline font-bold uppercase tracking-wider text-light-on-surface">
-                Reviewer Credentials
-              </h3>
+              <h1 className="text-3xl font-extrabold tracking-tight">VisiProof AI</h1>
             </div>
-            <p className="text-xs text-light-on-surface-variant mb-4 leading-relaxed">
-              Enter the secret key configured on the server via{" "}
-              <code className="bg-light-surface-container-high px-1 py-0.5 rounded text-light-on-surface font-mono text-[10px]">
-                REVIEWER_API_KEY
-              </code>{" "}
-              to unlock restricted ground-truth answers and answer key exports.
+            <p className="text-sm font-medium text-[#9E95C2] mt-1 italic">
+              Frontend development assigned to Member 3.
             </p>
-            <input
-              type="password"
-              value={inputKey}
-              onChange={(e) => setInputKey(e.target.value)}
-              placeholder="Enter reviewer secret key..."
-              className="w-full text-xs font-mono bg-light-surface-container-lowest border border-light-outline rounded px-3 py-2 text-light-on-surface focus:outline-none focus:ring-2 focus:ring-brand-violet mb-4"
-            />
-            <div className="flex justify-end items-center gap-2">
-              <button
-                type="button"
-                onClick={() => setShowReviewerModal(false)}
-                className="px-3 py-1.5 text-xs font-label font-medium text-light-on-surface-variant hover:bg-light-surface-container-high rounded"
-              >
-                Cancel
-              </button>
-              <button
-                type="button"
-                onClick={() => {
-                  setReviewerKey(inputKey.trim());
-                  setShowReviewerModal(false);
-                }}
-                className="px-4 py-1.5 text-xs font-label font-semibold rounded bg-brand-violet hover:bg-brand-violet-hover text-light-on-primary transition-colors cursor-pointer"
-              >
-                Save Key
-              </button>
-            </div>
           </div>
-        </div>
-      )}
 
-      {/* Track 2 Info Modal */}
-      <Track2InfoModal
-        isOpen={showSpecsModal}
-        onClose={() => setShowSpecsModal(false)}
-      />
-    </div>
+          <div className="flex items-center gap-2">
+            <span
+              className={`inline-block w-2.5 h-2.5 rounded-full ${
+                healthStatus === "online"
+                  ? "bg-emerald-400 animate-pulse"
+                  : healthStatus === "connecting"
+                  ? "bg-amber-400"
+                  : "bg-rose-500"
+              }`}
+            />
+            <span className="text-xs font-semibold text-[#E2DFF0]">
+              Backend API: {healthStatus === "online" ? "Online (127.0.0.1:8000)" : healthStatus === "connecting" ? "Connecting..." : "Offline"}
+            </span>
+          </div>
+        </header>
+
+        {/* Project Scope Banner */}
+        <section className="bg-[#261858] border border-[#382873] rounded-2xl p-6 shadow-xl space-y-3">
+          <div className="flex items-center justify-between">
+            <h2 className="text-lg font-bold text-[#E2DFF0]">Innodata Hackathon Track 2 — Visual Task Factory</h2>
+            <span className="px-3 py-1 bg-[#6D3BF5]/30 border border-[#6D3BF5] text-[#E2DFF0] rounded-full text-xs font-semibold">
+              Team Starter Split
+            </span>
+          </div>
+          <p className="text-sm text-[#9E95C2] leading-relaxed">
+            Welcome to the modular VisiProof AI starter repository. The Core Platform, FastAPI backend, SQLite storage, dataset export,
+            and multimodal evaluation infrastructure are preserved and running. Frontend UI views and Computer Vision procedural defect engines
+            are modularized for independent team development.
+          </p>
+        </section>
+
+        {/* Planned Pages Placeholder Navigation */}
+        <section className="space-y-4">
+          <h3 className="text-sm font-bold uppercase tracking-wider text-[#9E95C2]">
+            Planned Application Views (Member 3 Scope)
+          </h3>
+          <div className="grid grid-cols-1 md:grid-cols-2 gap-3">
+            {PLANNED_PAGES.map((page) => (
+              <div
+                key={page.id}
+                onClick={() => setActiveTab(page.id)}
+                className={`p-4 rounded-xl border transition-all cursor-pointer ${
+                  activeTab === page.id
+                    ? "bg-[#6D3BF5]/20 border-[#6D3BF5] shadow-lg"
+                    : "bg-[#1D114A] border-[#382873] hover:border-[#6D3BF5]/60 hover:bg-[#261858]"
+                }`}
+              >
+                <div className="flex items-center justify-between mb-1">
+                  <h4 className="font-semibold text-sm text-[#E2DFF0]">{page.name}</h4>
+                  <span className="text-[10px] font-mono uppercase px-2 py-0.5 rounded bg-black/30 text-[#9E95C2]">
+                    Pending UI
+                  </span>
+                </div>
+                <p className="text-xs text-[#9E95C2] leading-normal">{page.description}</p>
+              </div>
+            ))}
+          </div>
+        </section>
+
+        {/* Integration Instructions Card */}
+        <section className="bg-[#1D114A] border border-[#382873] rounded-xl p-5 space-y-2 text-xs text-[#9E95C2]">
+          <h4 className="font-bold text-[#E2DFF0] text-sm">Developer Quick-Links for Member 3:</h4>
+          <ul className="list-disc list-inside space-y-1">
+            <li>API Client: <code className="text-[#6D3BF5] font-mono">apps/web/lib/api.ts</code> (pre-configured typed endpoints)</li>
+            <li>Tailwind Config & Theme Tokens: <code className="text-[#6D3BF5] font-mono">apps/web/tailwind.config.js</code></li>
+            <li>API Documentation: <a href="http://127.0.0.1:8000/docs" target="_blank" rel="noreferrer" className="text-cyan-400 hover:underline">http://127.0.0.1:8000/docs</a></li>
+            <li>Team Handoff Contract: <code className="text-[#6D3BF5] font-mono">docs/team/MEMBER_3_FRONTEND_TASKS.md</code></li>
+          </ul>
+        </section>
+      </div>
+
+      {/* Footer */}
+      <footer className="mt-12 text-center text-xs text-[#9E95C2]/60 border-t border-[#382873]/40 pt-4">
+        VisiProof AI • Innodata Hackathon Track 2 • Modular Starter Baseline
+      </footer>
+    </main>
   );
 }

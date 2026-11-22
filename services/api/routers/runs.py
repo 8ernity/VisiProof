@@ -38,6 +38,8 @@ async def create_run(spec: GenerationSpec):
         }
     except ValueError as e:
         raise HTTPException(status_code=400, detail=str(e))
+    except NotImplementedError as e:
+        raise HTTPException(status_code=503, detail=f"Service Unavailable: {str(e)}")
     except Exception as e:
         raise HTTPException(status_code=500, detail=f"Generation pipeline failed: {str(e)}")
 

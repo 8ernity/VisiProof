@@ -1,4 +1,14 @@
 # Architecture — VisiProof AI
+**Modular Team Development Split — Innodata Hackathon Track 2**
+
+## Team Architectural Boundaries
+
+To enable 3-member concurrent development, the VisiProof AI architecture is partitioned as follows:
+- **Member 1 (Core Platform & Evaluation):** Preserves `services/api/`, SQLite persistence, orchestrator (`packages/benchmark/orchestrator.py`), exporter (`packages/benchmark/exporter.py`), and model evaluator (`packages/benchmark/evaluator.py`).
+- **Member 2 (Computer Vision & Benchmark Engineering):** Implements `packages/benchmark/defects/` (generation, surfaces, questions, validation) and adapters (`autodefect_adapter.py`, `industrialdefect_adapter.py`).
+- **Member 3 (Frontend & Data Visualization):** Implements `apps/web/` Next.js 15 UI, dashboards, data visualizations, and reviewer drawers.
+
+For full contract details, see [docs/team/TEAM_OWNERSHIP.md](file:///D:/Projects/PROBE/docs/team/TEAM_OWNERSHIP.md) and [docs/team/INTEGRATION_CONTRACTS.md](file:///D:/Projects/PROBE/docs/team/INTEGRATION_CONTRACTS.md).
 
 ## Pipeline
 

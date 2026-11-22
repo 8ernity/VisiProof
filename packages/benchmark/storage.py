@@ -9,7 +9,7 @@ from __future__ import annotations
 import json
 import sqlite3
 from pathlib import Path
-from typing import Any, Dict, List, Optional, Tuple
+from typing import Any, Dict, List, Optional, Tuple, Union
 
 from .schemas import (
     AnswerKeyRecord,
@@ -26,10 +26,13 @@ DEFAULT_DB_PATH = Path("data/benchmark.db")
 class BenchmarkStorage:
     """Manages SQLite tables and run artifact filesystem storage."""
 
-    def __init__(self, db_path: Optional[Path] = None, data_dir: Optional[Path] = None):
-        self.db_path = db_path or DEFAULT_DB_PATH
-        self.data_dir = data_dir or Path("data")
-        self.db_path.parent.mkdir(parents=True, exist_ok=True)
+    def __init__(self, db_path: Optional[Union[Path, str]] = None, data_dir: Optional[Union[Path, str]] = None):
+        if db_path is not None and str(db_path) == ":memory:":
+            self.db_path = ":memory:"
+        else:
+            self.db_path = Path(db_path) if db_path else DEFAULT_DB_PATH
+            self.db_path.parent.mkdir(parents=True, exist_ok=True)
+        self.data_dir = Path(data_dir) if data_dir else Path("data")
         self.data_dir.mkdir(parents=True, exist_ok=True)
         self._init_db()
 

@@ -1,8 +1,48 @@
-# Visual Task Factory
+# VisiProof AI — Team Development Starter Project
+> **Innodata Hackathon — Track 2: Visual Task Factory**
+> Modular Team Starter Architecture for 3-Member Collaborative Engineering
 
-> **Innodata Hackathon — Track 2: Synthetic Visual Reasoning Benchmarks & Frontier Multimodal Model Evaluation Platform**
+VisiProof AI is an end-to-end benchmark factory and evaluation platform for synthetic visual intelligence in manufacturing quality inspection and visual reasoning.
 
-Visual Task Factory is an end-to-end, production-quality system for programmatically generating synthetic visual reasoning benchmarks, deriving mathematically verifiable ground-truth reference answers, independently validating visual answerability, and evaluating frontier vision-language models without data leakage.
+To support parallel hackathon collaboration across our three team members, the repository is partitioned into clear ownership domains:
+- **Member 1 (Core Platform & AI Evaluation):** Preserved & Operational backend, SQLite database, run orchestration, dataset exports, and multimodal model evaluators.
+- **Member 2 (Computer Vision & Benchmark Engineering):** Pending implementation for procedural defect synthesis, surfaces, 5-level questions, and independent validation.
+- **Member 3 (Frontend & Data Visualization):** Pending implementation for Next.js SaaS views (Dashboard, Generator, Explorer, Reviewer Drawer, Evaluator, Analytics).
+
+---
+
+## 👥 Team Ownership & Technical Responsibilities
+
+| Role | Member | Responsibilities | Status in Starter Codebase |
+| :--- | :--- | :--- | :--- |
+| **Member 1** | **Core Platform & Evaluation** | FastAPI backend, SQLite storage, run orchestrator, dataset exports, security, evaluation pipeline | **Fully Preserved & Operational** (All 62 core tests passing) |
+| **Member 2** | **Computer Vision & Benchmarks** | Defect generation (5 classes), surface physics, annotations, questions (L1–L5), independent validation | **Interface Placeholders** (Raises HTTP 503 until implemented) |
+| **Member 3** | **Frontend & UI Visualization** | Next.js 15 UI, Dashboard, Generator form, Dataset Explorer, Reviewer drawer, Results analysis | **Modular Starter Screen** (Next.js 15 compiles & builds cleanly) |
+
+For complete task breakdowns, see:
+- 📖 [docs/team/TEAM_OWNERSHIP.md](file:///D:/Projects/PROBE/docs/team/TEAM_OWNERSHIP.md)
+- 🛠️ [docs/team/MEMBER_2_CV_TASKS.md](file:///D:/Projects/PROBE/docs/team/MEMBER_2_CV_TASKS.md)
+- 🎨 [docs/team/MEMBER_3_FRONTEND_TASKS.md](file:///D:/Projects/PROBE/docs/team/MEMBER_3_FRONTEND_TASKS.md)
+- 📐 [docs/team/INTEGRATION_CONTRACTS.md](file:///D:/Projects/PROBE/docs/team/INTEGRATION_CONTRACTS.md)
+
+---
+
+## 1. Quick Start
+
+### Starting Backend & Frontend Services
+Launch the unified start script:
+```bash
+start.bat
+```
+This automatically initializes:
+- **FastAPI Backend Server:** [http://127.0.0.1:8000](http://127.0.0.1:8000) (Swagger Docs at `/docs`)
+- **Next.js Web Starter:** [http://localhost:3000](http://localhost:3000)
+
+### Running Automated Tests
+```bash
+# Run core platform passing tests (62 passed, 17 pending CV implementation)
+.venv\Scripts\python.exe -m pytest tests/ -v
+```
 
 ---
 
