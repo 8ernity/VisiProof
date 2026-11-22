@@ -1,9 +1,31 @@
 import "./globals.css";
 import React from "react";
+import { Plus_Jakarta_Sans, Inter, JetBrains_Mono } from "next/font/google";
+
+const plusJakarta = Plus_Jakarta_Sans({
+  subsets: ["latin"],
+  weight: ["500", "600", "700", "800"],
+  variable: "--font-display",
+  display: "swap",
+});
+
+const inter = Inter({
+  subsets: ["latin"],
+  weight: ["400", "500", "600", "700"],
+  variable: "--font-sans",
+  display: "swap",
+});
+
+const jetbrainsMono = JetBrains_Mono({
+  subsets: ["latin"],
+  weight: ["400", "500", "600"],
+  variable: "--font-mono",
+  display: "swap",
+});
 
 export const metadata = {
-  title: "VisiProof AI — Dashboard",
-  description: "Automated Synthetic Visual Reasoning Benchmark & Multimodal Model Evaluation Engine for Manufacturing Quality Inspection",
+  title: "VisiProof AI — Multimodal Visual Reasoning & Metrology Studio",
+  description: "Automated Synthetic Visual Reasoning Benchmark & Multimodal Model Evaluation Engine",
 };
 
 export default function RootLayout({
@@ -12,33 +34,34 @@ export default function RootLayout({
   children: React.ReactNode;
 }) {
   return (
-    <html lang="en">
+    <html
+      lang="en"
+      suppressHydrationWarning
+      className={`${inter.variable} ${plusJakarta.variable} ${jetbrainsMono.variable}`}
+    >
       <head>
-        <link rel="preconnect" href="https://fonts.googleapis.com" />
-        <link rel="preconnect" href="https://fonts.gstatic.com" crossOrigin="" />
-        <link
-          href="https://fonts.googleapis.com/css2?family=Archivo:wght@600;700&family=PT+Sans:wght@400;700&family=Plus+Jakarta+Sans:wght@400;500;600;700;800;900&display=swap"
-          rel="stylesheet"
+        {/* Anti-Flash Immediate Theme Evaluation Script */}
+        <script
+          dangerouslySetInnerHTML={{
+            __html: `
+              (function() {
+                try {
+                  var stored = localStorage.getItem('visiproof_theme');
+                  var isDark = stored ? stored === 'dark' : window.matchMedia('(prefers-color-scheme: dark)').matches;
+                  if (isDark) {
+                    document.documentElement.classList.add('dark');
+                    document.documentElement.setAttribute('data-theme', 'dark');
+                  } else {
+                    document.documentElement.classList.remove('dark');
+                    document.documentElement.setAttribute('data-theme', 'light');
+                  }
+                } catch (e) {}
+              })();
+            `,
+          }}
         />
-        <link
-          href="https://fonts.googleapis.com/css2?family=Material+Symbols+Outlined:wght,FILL@100..700,0..1&display=block"
-          rel="stylesheet"
-        />
-        <style>{`
-          .material-symbols-outlined, .material-symbols-rounded, .material-symbols-sharp, .material-icons {
-            display: inline-block;
-            width: 1em;
-            height: 1em;
-            line-height: 1 !important;
-            box-sizing: content-box;
-            overflow: hidden;
-            white-space: nowrap;
-            direction: ltr;
-            vertical-align: middle;
-          }
-        `}</style>
       </head>
-      <body className="bg-sidebar-bg text-light-on-background font-body antialiased">
+      <body className="bg-[var(--bg-outer)] text-[var(--text-primary)] font-sans antialiased selection:bg-[#7C69EF] selection:text-white">
         {children}
       </body>
     </html>

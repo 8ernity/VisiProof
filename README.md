@@ -7,7 +7,7 @@ VisiProof AI is an end-to-end benchmark factory and evaluation platform for synt
 To support parallel hackathon collaboration across our three team members, the repository is partitioned into clear ownership domains:
 - **Member 1 (Core Platform & AI Evaluation):** Preserved & Operational backend, SQLite database, run orchestration, dataset exports, and multimodal model evaluators.
 - **Member 2 (Computer Vision & Benchmark Engineering):** Pending implementation for procedural defect synthesis, surfaces, 5-level questions, and independent validation.
-- **Member 3 (Frontend & Data Visualization):** Pending implementation for Next.js SaaS views (Dashboard, Generator, Explorer, Reviewer Drawer, Evaluator, Analytics).
+- **Member 3 (Frontend & Data Visualization):** Complete & Operational (All 6 SaaS views, Reviewer Drawer, Theme System & Charts — Next.js 15 build passing).
 
 ---
 
@@ -17,7 +17,7 @@ To support parallel hackathon collaboration across our three team members, the r
 | :--- | :--- | :--- | :--- |
 | **Member 1** | **Core Platform & Evaluation** | FastAPI backend, SQLite storage, run orchestrator, dataset exports, security, evaluation pipeline | **Fully Preserved & Operational** (All 62 core tests passing) |
 | **Member 2** | **Computer Vision & Benchmarks** | Defect generation (5 classes), surface physics, annotations, questions (L1–L5), independent validation | **Interface Placeholders** (Raises HTTP 503 until implemented) |
-| **Member 3** | **Frontend & UI Visualization** | Next.js 15 UI, Dashboard, Generator form, Dataset Explorer, Reviewer drawer, Results analysis | **Modular Starter Screen** (Next.js 15 compiles & builds cleanly) |
+| **Member 3** | **Frontend & UI Visualization** | Next.js 15 UI, Dashboard, Generator form, Dataset Explorer, Reviewer drawer, Results analysis | **Complete & Operational** (All 6 SaaS views, Reviewer Drawer, Theme System & Charts — Next.js 15 build passing) |
 
 For complete task breakdowns, see:
 - 📖 [docs/team/TEAM_OWNERSHIP.md](file:///D:/Projects/PROBE/docs/team/TEAM_OWNERSHIP.md)
@@ -94,10 +94,10 @@ VisiProof AI combines the best features of three pinned open-source repositories
 ```text
 PROBE/
 ├── apps/
-│   └── web/                   # Next.js 15 UI (React 19, TypeScript, Tailwind CSS)
-│       ├── app/               # App Router pages and layout
-│       ├── components/        # Generator, Explorer, Reviewer Drawer, Evaluator, Analytics
-│       └── lib/               # Typed API client
+│   └── web/                   # Next.js 15 UI (React 19, TypeScript, Tailwind CSS, Framer Motion)
+│       ├── app/               # App Router pages and layout (Light/Dark circular reveal, 3-font typography)
+│       ├── components/        # DashboardView, GeneratorView, ExplorerView, ReviewerDrawer, EvaluationView, ResultsView, SettingsView, Sidebar, Navbar
+│       └── lib/               # Typed API client (FastAPI integration with graceful fallback handling)
 ├── services/
 │   └── api/                   # FastAPI backend service
 │       ├── routers/           # health, families, runs, evaluations

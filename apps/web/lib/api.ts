@@ -4,6 +4,19 @@
 
 const API_BASE = ""; // Uses Next.js rewrite or direct path
 
+export interface FamilyMetadata {
+  id: string;
+  name: string;
+  description: string;
+  source_repository: string;
+  source_commit: string;
+  supported_task_types: string[];
+  supported_difficulty_levels: number[];
+  cognitive_operations: string[];
+  evidence_types: string[];
+  validator_types: string[];
+}
+
 export interface DefectOptions {
   surface?: string;
   classes?: string[];
@@ -135,7 +148,7 @@ export async function fetchHealth() {
   return res.json();
 }
 
-export async function fetchFamilies() {
+export async function fetchFamilies(): Promise<FamilyMetadata[]> {
   const res = await fetch("/api/v1/families");
   if (!res.ok) throw new Error("Failed to load task families");
   return res.json();
@@ -154,6 +167,8 @@ export async function createGenerationRun(spec: GenerationSpec) {
   return res.json();
 }
 
+export const createRun = createGenerationRun;
+
 export async function fetchRuns(): Promise<RunSummary[]> {
   const res = await fetch("/api/v1/runs");
   if (!res.ok) throw new Error("Failed to list runs");
@@ -167,9 +182,25 @@ export async function fetchRunDetails(runId: string): Promise<RunSummary> {
 }
 
 export async function fetchRunTasks(runId: string, limit = 50, offset = 0, acceptedOnly = false): Promise<TaskRecord[]> {
-  const res = await fetch(`/api/v1/runs/${runId}/tasks?limit=${limit}&offset=${offset}&accepted_only=${acceptedOnly}`);
-  if (!res.ok) throw new Error("Failed to fetch tasks");
-  return res.json();
+  const boundedLimit = Math.min(Math.max(1, limit), 100);
+  const res = await fetch(`/api/v1/runs/${runId}/tasks?limit=${boundedLimit}&offset=${offset}&accepted_only=${acceptedOnly}`);
+  if (!res.ok) {
+    let detailMsg = "Failed to fetch tasks";
+    try {
+      const errBody = await res.json();
+      if (errBody?.detail) {
+        detailMsg = typeof errBody.detail === "string" ? errBody.detail : JSON.stringify(errBody.detail);
+      }
+    } catch {
+      detailMsg = res.statusText || detailMsg;
+    }
+    throw new Error(`HTTP ${res.status}: ${detailMsg}`);
+  }
+  const data = await res.json();
+  if (Array.isArray(data)) return data;
+  if (data && Array.isArray((data as any).tasks)) return (data as any).tasks;
+  if (data && Array.isArray((data as any).items)) return (data as any).items;
+  return [];
 }
 
 export async function fetchTaskReview(runId: string, taskId: string, reviewerKey?: string): Promise<TaskReviewData> {
@@ -186,6 +217,8 @@ export async function fetchTaskReview(runId: string, taskId: string, reviewerKey
   }
   return res.json();
 }
+
+export const fetchReviewerTaskDetails = fetchTaskReview;
 
 export async function fetchPublicTaskDetails(runId: string, taskId: string): Promise<TaskReviewData> {
   const res = await fetch(`/api/v1/runs/${runId}/tasks/${taskId}/public`);
@@ -250,6 +283,8 @@ export async function startEvaluation(
   }
   return res.json();
 }
+
+export const triggerEvaluation = startEvaluation;
 
 export async function fetchEvaluationDetails(evaluationId: string): Promise<EvaluationSummary> {
   const res = await fetch(`/api/v1/evaluations/${evaluationId}`);
