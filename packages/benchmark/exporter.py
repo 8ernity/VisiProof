@@ -1,0 +1,230 @@
+"""Dataset Exporter and Packaging Engine for Visual Task Factory.
+
+Exports benchmark runs to canonical JSONL and Parquet formats and creates secure ZIP bundles,
+strictly enforcing answer-key isolation and validation data sanitization during export.
+"""
+
+from __future__ import annotations
+
+import io
+import json
+import zipfile
+from pathlib import Path
+from typing import List, Optional
+import pandas as pd
+
+from .schemas import (
+    AnswerKeyRecord,
+    RunManifest,
+    TaskRecord,
+    ValidationReportRecord,
+)
+
+
+class DatasetExporter:
+    """Exports and packages benchmark run artifacts."""
+
+    @staticmethod
+    def export_run_artifacts(
+        run_dir: Path,
+        manifest: RunManifest,
+        tasks: List[TaskRecord],
+        answers: List[AnswerKeyRecord],
+        validations: List[ValidationReportRecord],
+        output_format: str = "jsonl",
+    ) -> None:
+        """Write public tasks, restricted answer keys, validation logs, and manifest to run directory."""
+        run_dir.mkdir(parents=True, exist_ok=True)
+
+        # 1. Public task records (NO ANSWER KEYS, NO INSTANCE LEAKAGE IN EVIDENCE_REFS)
+        tasks_file = run_dir / "tasks.jsonl"
+        with tasks_file.open("w", encoding="utf-8") as f:
+            for t in tasks:
+                f.write(t.to_public_safe().model_dump_json() + "\n")
+
+        # 2. Restricted answer key records
+        ans_file = run_dir / "answer_key.jsonl"
+        with ans_file.open("w", encoding="utf-8") as f:
+            for a in answers:
+                f.write(a.model_dump_json() + "\n")
+
+        # 3. Full diagnostic validation report records (for reviewers)
+        val_file = run_dir / "validation.jsonl"
+        with val_file.open("w", encoding="utf-8") as f:
+            for v in validations:
+                f.write(v.model_dump_json() + "\n")
+
+        # 4. Public-safe validation report records (zero answer disclosure)
+        val_public_file = run_dir / "validation_public.jsonl"
+        with val_public_file.open("w", encoding="utf-8") as f:
+            for v in validations:
+                f.write(v.to_public_safe().model_dump_json() + "\n")
+
+        # 5. Parquet export when requested or alongside JSONL
+        try:
+            if tasks:
+                df_tasks = pd.DataFrame([t.to_public_safe().model_dump() for t in tasks])
+                df_tasks.to_parquet(run_dir / "tasks.parquet", index=False)
+
+            if answers:
+                df_ans = pd.DataFrame([a.model_dump() for a in answers])
+                # Convert dict columns to json strings for clean parquet serialization
+                for col in ["scoring_rule", "oracle_inputs"]:
+                    if col in df_ans.columns:
+                        df_ans[col] = df_ans[col].apply(json.dumps)
+                df_ans.to_parquet(run_dir / "answer_key.parquet", index=False)
+
+            if validations:
+                df_val = pd.DataFrame([v.model_dump() for v in validations])
+                if "checks" in df_val.columns:
+                    df_val["checks"] = df_val["checks"].apply(json.dumps)
+                df_val.to_parquet(run_dir / "validation.parquet", index=False)
+
+                df_val_pub = pd.DataFrame([v.to_public_safe().model_dump() for v in validations])
+                if "checks" in df_val_pub.columns:
+                    df_val_pub["checks"] = df_val_pub["checks"].apply(json.dumps)
+                df_val_pub.to_parquet(run_dir / "validation_public.parquet", index=False)
+        except Exception as e:
+            # Never silently suppress Parquet serialization errors when Parquet was requested
+            if output_format == "parquet":
+                raise RuntimeError(f"Parquet serialization failed for requested output format: {str(e)}") from e
+            import logging
+            logging.getLogger(__name__).warning("Parquet serialization skipped or encountered issue: %s", e)
+
+        # 6. Run manifest
+        manifest_file = run_dir / "manifest.json"
+        manifest_file.write_text(manifest.model_dump_json(indent=2), encoding="utf-8")
+
+    @staticmethod
+    def create_export_zip(
+        run_dir: Path,
+        include_answer_key: bool = False,
+        output_format: str = "jsonl",
+    ) -> bytes:
+        """Create an in-memory ZIP bundle of the benchmark dataset.
+
+        Security Invariants:
+        1. When include_answer_key=False, answer_key files are completely excluded.
+        2. When include_answer_key=False, validation records are strictly sanitized using
+           to_public_safe(), preventing any ground truth answer leakage.
+        3. Protects against Zip-Slip path manipulation.
+        """
+        zip_buffer = io.BytesIO()
+        with zipfile.ZipFile(zip_buffer, mode="w", compression=zipfile.ZIP_DEFLATED) as zf:
+            # Add manifest
+            manifest_path = run_dir / "manifest.json"
+            if manifest_path.exists():
+                zf.write(manifest_path, arcname="manifest.json")
+
+            if output_format == "parquet":
+                # Parquet tasks - must be valid and present, never silently fall back
+                tasks_pq = run_dir / "tasks.parquet"
+                if tasks_pq.exists():
+                    zf.write(tasks_pq, arcname="tasks.parquet")
+                else:
+                    raise FileNotFoundError(
+                        f"Requested Parquet export failed: 'tasks.parquet' was not found in {run_dir}."
+                    )
+
+                # Parquet validation
+                if include_answer_key:
+                    val_pq = run_dir / "validation.parquet"
+                    if val_pq.exists():
+                        zf.write(val_pq, arcname="validation.parquet")
+                    else:
+                        raise FileNotFoundError(
+                            f"Requested Parquet export failed: 'validation.parquet' was not found in {run_dir}."
+                        )
+                    ans_pq = run_dir / "answer_key.parquet"
+                    if ans_pq.exists():
+                        zf.write(ans_pq, arcname="answer_key.parquet")
+                    else:
+                        raise FileNotFoundError(
+                            f"Requested Parquet export failed: 'answer_key.parquet' was not found in {run_dir}."
+                        )
+                else:
+                    val_pub_pq = run_dir / "validation_public.parquet"
+                    if val_pub_pq.exists():
+                        zf.write(val_pub_pq, arcname="validation.parquet")
+                    else:
+                        raise FileNotFoundError(
+                            f"Requested Parquet export failed: 'validation_public.parquet' was not found in {run_dir}."
+                        )
+            else:
+                # Standard JSONL tasks
+                tasks_path = run_dir / "tasks.jsonl"
+                if tasks_path.exists():
+                    zf.write(tasks_path, arcname="tasks.jsonl")
+
+                # Validation records
+                if include_answer_key:
+                    # Authorized Reviewer Mode: includes full diagnostic validation
+                    val_path = run_dir / "validation.jsonl"
+                    if val_path.exists():
+                        zf.write(val_path, arcname="validation.jsonl")
+
+                    # Include restricted answer keys
+                    ans_path = run_dir / "answer_key.jsonl"
+                    if ans_path.exists():
+                        zf.write(ans_path, arcname="answer_key.jsonl")
+                else:
+                    # Public Mode: ONLY safe validation summaries with ZERO answer leakage
+                    val_pub_path = run_dir / "validation_public.jsonl"
+                    if val_pub_path.exists():
+                        zf.write(val_pub_path, arcname="validation.jsonl")
+                    else:
+                        # Dynamically sanitize if public file not found
+                        val_path = run_dir / "validation.jsonl"
+                        if val_path.exists():
+                            sanitized_lines = []
+                            for line in val_path.read_text(encoding="utf-8").splitlines():
+                                if not line.strip():
+                                    continue
+                                rec = ValidationReportRecord.model_validate_json(line)
+                                sanitized_lines.append(rec.to_public_safe().model_dump_json())
+                            zf.writestr("validation.jsonl", "\n".join(sanitized_lines) + "\n")
+
+            # Add images
+            images_dir = run_dir / "images"
+            if images_dir.exists():
+                for img_file in images_dir.glob("*.png"):
+                    zf.write(img_file, arcname=f"images/{img_file.name}")
+
+            # If authorized reviewer export, include private masks and annotations
+            if include_answer_key:
+                private_dir = run_dir / "private"
+                if private_dir.exists():
+                    for p_file in private_dir.rglob("*"):
+                        if p_file.is_file():
+                            rel = p_file.relative_to(run_dir)
+                            zf.write(p_file, arcname=str(rel).replace("\\", "/"))
+
+        zip_buffer.seek(0)
+        return zip_buffer.getvalue()
+
+    @staticmethod
+    def verify_export_bundle(zip_bytes: bytes) -> dict:
+        """Verify the structural integrity and security invariants of an exported ZIP bundle."""
+        zip_buffer = io.BytesIO(zip_bytes)
+        with zipfile.ZipFile(zip_buffer, mode="r") as zf:
+            namelist = zf.namelist()
+            # Zip-Slip check: no file should contain '..' or start with '/'
+            for name in namelist:
+                if ".." in name or name.startswith("/") or name.startswith("\\"):
+                    raise ValueError(f"Insecure path detected in ZIP entry: {name}")
+
+            has_manifest = "manifest.json" in namelist
+            has_tasks = "tasks.jsonl" in namelist or "tasks.parquet" in namelist
+            has_validation = "validation.jsonl" in namelist or "validation.parquet" in namelist
+            has_answer_key = "answer_key.jsonl" in namelist or "answer_key.parquet" in namelist
+            image_count = sum(1 for n in namelist if n.startswith("images/") and n.endswith(".png"))
+
+            return {
+                "valid": has_manifest and has_tasks,
+                "has_manifest": has_manifest,
+                "has_tasks": has_tasks,
+                "has_validation": has_validation,
+                "has_answer_key": has_answer_key,
+                "image_count": image_count,
+                "total_entries": len(namelist),
+            }

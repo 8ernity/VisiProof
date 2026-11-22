@@ -1,0 +1,451 @@
+@tailwind base;
+@tailwind components;
+@tailwind utilities;
+
+/* Base Reset & Layout Root */
+html, body {
+  margin: 0;
+  padding: 0;
+  width: 100%;
+  height: 100%;
+  overflow: hidden;
+  background-color: #130B33;
+  color: #111827;
+  font-family: 'PT Sans', -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, sans-serif;
+}
+
+/* Custom Sleek Scrollbar for Scrollable Workspace */
+::-webkit-scrollbar {
+  width: 8px;
+  height: 8px;
+}
+
+::-webkit-scrollbar-track {
+  background: rgba(0, 0, 0, 0.04);
+  border-radius: 9999px;
+}
+
+::-webkit-scrollbar-thumb {
+  background: rgba(109, 59, 245, 0.35);
+  border-radius: 9999px;
+}
+
+::-webkit-scrollbar-thumb:hover {
+  background: rgba(109, 59, 245, 0.65);
+}
+
+/* Firefox scrollbar */
+* {
+  scrollbar-width: thin;
+  scrollbar-color: rgba(109, 59, 245, 0.35) transparent;
+}
+
+/* Explicit no-scrollbar utility class */
+.no-scrollbar::-webkit-scrollbar {
+  display: none !important;
+  width: 0px !important;
+  height: 0px !important;
+}
+.no-scrollbar {
+  -ms-overflow-style: none !important;
+  scrollbar-width: none !important;
+}
+
+/* ==========================================================================
+   MASKGUARD TRUE 3D CLAYMORPHIC LIGHTING SYSTEM
+   Dual-bevel inflated volumetric volume with 4-way light physics:
+   - Outer Key Drop Shadow (bottom-right ambient elevation)
+   - Outer Specular Rim Glow (top-left soft ambient back-light)
+   - Inner Inset Shadow (bottom-right inflated pillowy cushion)
+   - Inner Specular Highlight (top-left studio key light reflection)
+   ========================================================================== */
+
+/* True 3D Volumetric Clay Containers */
+.clay-card {
+  background: linear-gradient(145deg, rgba(255, 255, 255, 0.98) 0%, rgba(246, 249, 254, 0.95) 100%);
+  border-radius: 28px;
+  box-shadow: 
+    14px 18px 36px 0px rgba(25, 65, 120, 0.16),
+    -8px -8px 20px 0px rgba(255, 255, 255, 0.95),
+    inset -8px -8px 16px 0px rgba(160, 185, 220, 0.18),
+    inset 8px 8px 16px 0px rgba(255, 255, 255, 0.98);
+  border: 2px solid rgba(255, 255, 255, 0.95);
+}
+
+/* 3D Tactile Grid Tile Card */
+.clay-card-tile {
+  background: linear-gradient(145deg, rgba(255, 255, 255, 0.98) 0%, rgba(244, 248, 253, 0.95) 100%);
+  border-radius: 24px;
+  box-shadow: 
+    8px 14px 28px 0px rgba(25, 65, 120, 0.13),
+    -5px -5px 14px 0px rgba(255, 255, 255, 0.95),
+    inset -5px -5px 10px 0px rgba(160, 185, 220, 0.14),
+    inset 5px 5px 10px 0px rgba(255, 255, 255, 0.98);
+  border: 2px solid rgba(255, 255, 255, 0.95);
+  transition: all 0.25s cubic-bezier(0.34, 1.56, 0.64, 1);
+}
+
+.clay-card-tile:hover {
+  transform: translateY(-4px);
+  box-shadow: 
+    12px 20px 36px 0px rgba(25, 65, 120, 0.18),
+    -6px -6px 16px 0px rgba(255, 255, 255, 1),
+    inset -5px -5px 10px 0px rgba(160, 185, 220, 0.16),
+    inset 5px 5px 10px 0px rgba(255, 255, 255, 0.98);
+}
+
+/* Recessed Clay Image Well / Ceramic Display Plate */
+.clay-image-well {
+  background: linear-gradient(180deg, #E2EDF8 0%, #D3E3F3 100%);
+  border-radius: 20px;
+  box-shadow: 
+    inset 0 3px 6px rgba(15, 45, 90, 0.15),
+    inset 0 -2px 4px rgba(255, 255, 255, 0.9),
+    0 1px 2px rgba(255, 255, 255, 0.8);
+  border: 1.5px solid rgba(255, 255, 255, 0.85);
+}
+
+/* Floating Pillowy Buttons */
+.clay-btn {
+  background: linear-gradient(145deg, #ffffff 0%, #f0f4fa 100%);
+  border-radius: 20px;
+  box-shadow: 
+    6px 10px 20px 0px rgba(35, 75, 130, 0.16),
+    -4px -4px 12px 0px rgba(255, 255, 255, 0.95),
+    inset -4px -4px 8px 0px rgba(150, 175, 210, 0.2),
+    inset 4px 4px 8px 0px rgba(255, 255, 255, 0.98);
+  border: 1.5px solid rgba(255, 255, 255, 0.9);
+  transition: all 0.2s cubic-bezier(0.34, 1.56, 0.64, 1);
+  cursor: pointer;
+}
+
+.clay-btn:hover {
+  transform: translateY(-2px);
+  box-shadow: 
+    8px 14px 24px 0px rgba(35, 75, 130, 0.22),
+    -5px -5px 14px 0px rgba(255, 255, 255, 1),
+    inset -4px -4px 8px 0px rgba(150, 175, 210, 0.22),
+    inset 4px 4px 8px 0px rgba(255, 255, 255, 0.98);
+}
+
+.clay-btn:active {
+  transform: translateY(1px) scale(0.98);
+  box-shadow: 
+    2px 4px 10px 0px rgba(35, 75, 130, 0.18),
+    inset 4px 4px 8px 0px rgba(140, 165, 205, 0.3),
+    inset -3px -3px 6px 0px rgba(255, 255, 255, 0.95);
+}
+
+/* Tactile Clay Pills & Filter Buttons */
+.clay-pill {
+  background: linear-gradient(145deg, #ffffff 0%, #f1f5fa 100%);
+  border-radius: 9999px;
+  box-shadow: 
+    4px 8px 16px 0px rgba(35, 75, 130, 0.12),
+    -3px -3px 8px 0px rgba(255, 255, 255, 0.95),
+    inset -2px -2px 5px 0px rgba(150, 175, 210, 0.18),
+    inset 2px 2px 5px 0px rgba(255, 255, 255, 0.98);
+  border: 1.5px solid rgba(255, 255, 255, 0.95);
+  transition: all 0.2s cubic-bezier(0.34, 1.56, 0.64, 1);
+  cursor: pointer;
+}
+
+.clay-pill:hover {
+  transform: translateY(-1.5px);
+  box-shadow: 
+    6px 10px 20px 0px rgba(35, 75, 130, 0.18),
+    -4px -4px 10px 0px rgba(255, 255, 255, 1),
+    inset -2px -2px 5px 0px rgba(150, 175, 210, 0.18),
+    inset 2px 2px 5px 0px rgba(255, 255, 255, 0.98);
+}
+
+.clay-pill:active {
+  transform: translateY(1px) scale(0.97);
+}
+
+/* Active Dark Pill (All Levels) */
+.clay-pill-active-dark {
+  background: linear-gradient(145deg, #1E293B 0%, #0F172A 100%) !important;
+  color: #ffffff !important;
+  box-shadow: 
+    0 8px 18px -2px rgba(15, 23, 42, 0.4),
+    inset 0 2px 3px rgba(255, 255, 255, 0.35),
+    inset 0 -3px 5px rgba(0, 0, 0, 0.4) !important;
+  border: 1.5px solid rgba(255, 255, 255, 0.2) !important;
+}
+
+/* Level Specific Tactile Clay Pills with Glowing Highlights */
+.clay-pill-l1 {
+  background: linear-gradient(135deg, #A7F3D0 0%, #34D399 100%) !important;
+  color: #064E3B !important;
+  box-shadow: 
+    0 8px 18px -2px rgba(16, 185, 129, 0.35),
+    inset 0 2px 3px rgba(255, 255, 255, 0.8),
+    inset 0 -3px 5px rgba(5, 150, 105, 0.35) !important;
+  border: 1.5px solid rgba(255, 255, 255, 0.85) !important;
+}
+
+.clay-pill-l2 {
+  background: linear-gradient(135deg, #BBF7D0 0%, #4ADE80 100%) !important;
+  color: #14532D !important;
+  box-shadow: 
+    0 8px 18px -2px rgba(34, 197, 94, 0.35),
+    inset 0 2px 3px rgba(255, 255, 255, 0.8),
+    inset 0 -3px 5px rgba(22, 101, 52, 0.35) !important;
+  border: 1.5px solid rgba(255, 255, 255, 0.85) !important;
+}
+
+.clay-pill-l3 {
+  background: linear-gradient(135deg, #FDE68A 0%, #FBBF24 100%) !important;
+  color: #78350F !important;
+  box-shadow: 
+    0 8px 18px -2px rgba(245, 158, 11, 0.35),
+    inset 0 2px 3px rgba(255, 255, 255, 0.85),
+    inset 0 -3px 5px rgba(180, 83, 9, 0.35) !important;
+  border: 1.5px solid rgba(255, 255, 255, 0.85) !important;
+}
+
+.clay-pill-l4 {
+  background: linear-gradient(135deg, #FED7AA 0%, #FB923C 100%) !important;
+  color: #7C2D12 !important;
+  box-shadow: 
+    0 8px 18px -2px rgba(249, 115, 22, 0.38),
+    inset 0 2px 3px rgba(255, 255, 255, 0.85),
+    inset 0 -3px 5px rgba(194, 65, 12, 0.35) !important;
+  border: 1.5px solid rgba(255, 255, 255, 0.85) !important;
+}
+
+.clay-pill-l5 {
+  background: linear-gradient(135deg, #FECDD3 0%, #FB7185 100%) !important;
+  color: #881337 !important;
+  box-shadow: 
+    0 8px 18px -2px rgba(244, 63, 94, 0.38),
+    inset 0 2px 3px rgba(255, 255, 255, 0.85),
+    inset 0 -3px 5px rgba(190, 18, 60, 0.35) !important;
+  border: 1.5px solid rgba(255, 255, 255, 0.85) !important;
+}
+
+/* Validated Mint Clay Capsule */
+.clay-pill-validated {
+  background: linear-gradient(135deg, #ECFDF5 0%, #D1FAE5 100%) !important;
+  color: #065F46 !important;
+  box-shadow: 
+    0 4px 10px rgba(16, 185, 129, 0.22),
+    inset 0 1.5px 2px #ffffff,
+    inset 0 -1.5px 2px rgba(5, 150, 105, 0.18) !important;
+  border: 1.5px solid rgba(255, 255, 255, 0.95) !important;
+}
+
+/* Recessed Inset Soft Clay Badge */
+.clay-badge-recessed {
+  background: #EDF3FA;
+  box-shadow: 
+    inset 0 2px 4px rgba(20, 50, 90, 0.1),
+    inset 0 -1px 2px rgba(255, 255, 255, 0.9),
+    0 1px 2px rgba(255, 255, 255, 0.8);
+  border: 1px solid rgba(255, 255, 255, 0.7);
+}
+
+/* Plump 3D Clay Button - Coral/Orange Primary */
+.clay-primary {
+  background: linear-gradient(135deg, #FF8A5C 0%, #F96C4F 50%, #E65130 100%) !important;
+  border-radius: 9999px;
+  box-shadow: 
+    0 14px 28px -4px rgba(249, 108, 79, 0.5),
+    0 6px 12px -2px rgba(249, 108, 79, 0.35),
+    inset 0 3px 5px rgba(255, 255, 255, 0.8),
+    inset 0 -4px 6px rgba(170, 45, 20, 0.35);
+  color: #ffffff !important;
+  border: 1.5px solid rgba(255, 255, 255, 0.5);
+  cursor: pointer;
+  transition: all 0.2s cubic-bezier(0.34, 1.56, 0.64, 1);
+}
+
+.clay-primary:hover {
+  transform: translateY(-2px);
+  box-shadow: 
+    0 18px 34px -4px rgba(249, 108, 79, 0.6),
+    0 8px 16px -2px rgba(249, 108, 79, 0.4),
+    inset 0 3px 5px rgba(255, 255, 255, 0.9),
+    inset 0 -4px 6px rgba(170, 45, 20, 0.35);
+}
+
+.clay-primary:active {
+  transform: translateY(1px) scale(0.98);
+  box-shadow: 
+    0 6px 14px rgba(249, 108, 79, 0.4),
+    inset 0 4px 8px rgba(170, 45, 20, 0.45),
+    inset 0 -2px 4px rgba(255, 255, 255, 0.4);
+}
+
+/* Floating Clay Navbar Pill */
+.clay-navbar {
+  background: rgba(255, 255, 255, 0.92);
+  backdrop-filter: blur(16px);
+  border-radius: 9999px;
+  box-shadow: 
+    10px 16px 32px 0px rgba(35, 80, 140, 0.14),
+    -6px -6px 16px 0px rgba(255, 255, 255, 0.95),
+    inset -4px -4px 8px 0px rgba(160, 195, 235, 0.18),
+    inset 4px 4px 8px 0px rgba(255, 255, 255, 0.95);
+  border: 1.5px solid rgba(255, 255, 255, 0.95);
+}
+
+/* 3D Tactile Ceramic/Clay Tiles */
+.clay-tile {
+  box-shadow: 
+    6px 10px 18px 0px rgba(30, 60, 90, 0.14),
+    -4px -4px 10px 0px rgba(255, 255, 255, 0.95),
+    inset -4px -4px 8px 0px rgba(0, 0, 0, 0.08),
+    inset 4px 4px 8px 0px rgba(255, 255, 255, 0.9);
+  border: 1.5px solid rgba(255, 255, 255, 0.9);
+}
+
+/* Inset Soft Clay Input */
+.clay-input {
+  background: #f1f5f9;
+  box-shadow: 
+    inset 4px 4px 8px rgba(148, 163, 184, 0.25),
+    inset -3px -3px 6px rgba(255, 255, 255, 0.95);
+  border: 1.5px solid rgba(203, 213, 225, 0.5);
+  border-radius: 16px;
+}
+
+/* Family Specific 3D Volumetric Cards (Active States) */
+.clay-card-purple {
+  background: linear-gradient(145deg, #f7f6ff 0%, #ede7fe 100%);
+  box-shadow: 
+    10px 16px 28px rgba(103, 88, 243, 0.24),
+    -6px -6px 14px rgba(255, 255, 255, 0.95),
+    inset -6px -6px 12px rgba(103, 88, 243, 0.2),
+    inset 6px 6px 12px rgba(255, 255, 255, 0.98);
+  border: 2px solid rgba(255, 255, 255, 0.95);
+}
+
+.clay-card-green {
+  background: linear-gradient(145deg, #f0fdf7 0%, #d8f5ea 100%);
+  box-shadow: 
+    10px 16px 28px rgba(38, 199, 130, 0.24),
+    -6px -6px 14px rgba(255, 255, 255, 0.95),
+    inset -6px -6px 12px rgba(38, 199, 130, 0.2),
+    inset 6px 6px 12px rgba(255, 255, 255, 0.98);
+  border: 2px solid rgba(255, 255, 255, 0.95);
+}
+
+.clay-card-amber {
+  background: linear-gradient(145deg, #fffcf0 0%, #fef3c7 100%);
+  box-shadow: 
+    10px 16px 28px rgba(245, 158, 11, 0.24),
+    -6px -6px 14px rgba(255, 255, 255, 0.95),
+    inset -6px -6px 12px rgba(245, 158, 11, 0.2),
+    inset 6px 6px 12px rgba(255, 255, 255, 0.98);
+  border: 2px solid rgba(255, 255, 255, 0.95);
+}
+
+.clay-card-pink {
+  background: linear-gradient(145deg, #fff5f8 0%, #fce7f3 100%);
+  box-shadow: 
+    10px 16px 28px rgba(244, 63, 122, 0.24),
+    -6px -6px 14px rgba(255, 255, 255, 0.95),
+    inset -6px -6px 12px rgba(244, 63, 122, 0.2),
+    inset 6px 6px 12px rgba(255, 255, 255, 0.98);
+  border: 2px solid rgba(255, 255, 255, 0.95);
+}
+
+/* Ambient fluffy background elements */
+.bg-cloud {
+  position: absolute;
+  background: radial-gradient(circle, #ffffff 40%, rgba(255,255,255,0.7) 100%);
+  border-radius: 999px;
+  filter: blur(2px);
+  box-shadow: 0 15px 35px rgba(255, 255, 255, 0.6), inset 0 -8px 12px rgba(180, 220, 250, 0.4);
+  z-index: 0;
+  pointer-events: none;
+}
+
+.bg-hill-left {
+  position: absolute;
+  bottom: -60px;
+  left: -100px;
+  width: 480px;
+  height: 260px;
+  border-radius: 50% 50% 0 0;
+  background: linear-gradient(135deg, #7BE495 0%, #32CD76 100%);
+  box-shadow: inset 0 10px 20px rgba(255, 255, 255, 0.5), 0 -10px 40px rgba(40, 160, 90, 0.2);
+  z-index: 0;
+  pointer-events: none;
+}
+
+.bg-hill-right {
+  position: absolute;
+  bottom: -80px;
+  right: -80px;
+  width: 440px;
+  height: 280px;
+  border-radius: 50% 50% 0 0;
+  background: linear-gradient(135deg, #86E89B 0%, #38D37B 100%);
+  box-shadow: inset 0 10px 20px rgba(255, 255, 255, 0.5), 0 -10px 40px rgba(40, 160, 90, 0.2);
+  z-index: 0;
+  pointer-events: none;
+}
+
+/* Recessed 3D Claymorphic Slider Track & Plump Clay Thumb (From MaskGuard) */
+input[type=range] {
+  -webkit-appearance: none;
+  width: 100%;
+  height: 12px;
+  border-radius: 9999px;
+  background: #e2e8f0;
+  outline: none;
+  box-shadow: 
+    inset 2px 2px 5px rgba(148, 163, 184, 0.35),
+    inset -2px -2px 5px rgba(255, 255, 255, 0.9);
+  transition: background 0.15s ease;
+}
+input[type=range]:focus {
+  outline: none;
+}
+input[type=range]::-webkit-slider-thumb {
+  -webkit-appearance: none;
+  width: 26px;
+  height: 26px;
+  border-radius: 50%;
+  background: radial-gradient(circle at 35% 35%, #ffffff 0%, #F96C4F 80%);
+  box-shadow: 
+    0 6px 14px rgba(249, 108, 79, 0.45),
+    0 1px 3px rgba(0, 0, 0, 0.15),
+    inset 2px 2px 4px rgba(255, 255, 255, 0.95),
+    inset -2px -2px 4px rgba(180, 50, 20, 0.25);
+  border: 3px solid #ffffff;
+  cursor: pointer;
+  margin-top: -7px;
+  transition: transform 0.15s cubic-bezier(0.34, 1.56, 0.64, 1);
+}
+input[type=range]::-webkit-slider-thumb:hover {
+  transform: scale(1.12);
+}
+input[type=range]::-webkit-slider-runnable-track {
+  width: 100%;
+  height: 12px;
+  background: transparent;
+  border-radius: 9999px;
+}
+input[type=range]::-moz-range-track {
+  width: 100%;
+  height: 12px;
+  background: transparent;
+  border-radius: 9999px;
+}
+input[type=range]::-moz-range-thumb {
+  width: 26px;
+  height: 26px;
+  border-radius: 50%;
+  background: radial-gradient(circle at 35% 35%, #ffffff 0%, #F96C4F 80%);
+  box-shadow: 
+    0 6px 14px rgba(249, 108, 79, 0.45),
+    0 1px 3px rgba(0, 0, 0, 0.15),
+    inset 2px 2px 4px rgba(255, 255, 255, 0.95),
+    inset -2px -2px 4px rgba(180, 50, 20, 0.25);
+  border: 3px solid #ffffff;
+  cursor: pointer;
+}
