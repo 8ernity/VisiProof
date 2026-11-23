@@ -1,5 +1,29 @@
 # Testing and Verification Plan — VisiProof AI
-**Current verification: 2026-11-23**
+**Current MVP verification: 2026-11-24**
+
+The post-integration working tree passes502backend tests,20tests in the original CV acceptance file,26focused TRACE/shared integration tests, and79frontend behavior tests. These counts come from independent supervisor execution. Logs, browser measurements and remaining limits are described in [the MVP report](mvp_verification_report.md). The359-test result below is the historical Member2 baseline.
+
+Current regression files: `test_post_integration_backend.py` (63), `test_post_integration_exports.py` (19), `test_mvp_integration.py` (13), `test_provider_readiness.py` (48). Together they add143Python cases without changing the original CV acceptance assertions. Frontend `npm test` executes actual TSX render/handler/effect fixtures using the installed TypeScript/React and Node's test runner; critical production flows are separately verified in a real browser. No new test framework dependency was added.
+
+From the repository root:
+
+```powershell
+.venv\Scripts\python.exe -m pytest tests/ -q --tb=short
+.venv\Scripts\python.exe -m pytest tests/test_defect_benchmark.py -v
+.venv\Scripts\python.exe -m pytest tests/test_trace_adapter.py tests/test_member2_integration.py -v
+.venv\Scripts\python.exe -m pip check
+cd apps/web
+npm ci
+npm test
+npm run build
+npm audit
+```
+
+On this Windows host run socket-using API tests with local socket permission; a restricted event-loop socket-pair failure is not a passing test. Use isolated absolute `DB_PATH`/`DATA_DIR` for browser testing and strong random reviewer credentials, with both provider keys empty until live execution is authorized. Actual provider contract tests mock HTTP and make zero paid calls. HTTP status alone is insufficient for exports: inspect ZIP records, private-file exclusion, accepted-task membership, matching image hashes and manifest hashes in both formats.
+
+Do not change tests to manufacture a passing baseline. All seven reported defects were reproduced before source fixes. Overlay verification uses known mask pixels and measured DOM rectangles, not screenshots alone. `scripts/verify_mvp_browser_geometry.py` validates captured evidence at1280×720,768×1024 and390×844 plus four header widths. Existing schema/export history is tested with private-text canaries and additive migrations.
+
+The sections below retain the earlier broad testing plan; unexecuted deployment, cancellation, quota and industrial-validation ideas are not current pass claims. Synchronous batches have no durable crash checkpoint or global spend budget. Live20×2testing is BLOCKED pending credentials/approval; see [the exact plan](live_evaluation_plan.md).
 
 Member 2 is implemented. Current results supersede the original starter's skipped-CV status. See [final evidence](../FINAL_VERIFICATION_REPORT.md) and [approval history](member2_agent_progress.md).
 

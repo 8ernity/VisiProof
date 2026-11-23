@@ -3,6 +3,7 @@
 from typing import Any, Dict, List
 from fastapi import APIRouter
 from pydantic import BaseModel
+from packages.benchmark.orchestrator import FAMILY_TASK_TYPES
 
 router = APIRouter(prefix="/api/v1/families", tags=["Families"])
 
@@ -128,7 +129,8 @@ async def list_families():
             description="Balanced multi-domain benchmark distributing tasks across Gauges, Bar Charts, and Grounded Synthetic Charts.",
             source_repository="Multi-Source Ensemble",
             source_commit="Multi-Commit Orchestration",
-            supported_task_types=["mixed_domains"],
+            supported_task_types=sorted({task_type for family in ("gauges", "charts", "synthetic_charts")
+                                         for task_type in FAMILY_TASK_TYPES[family]}),
             supported_difficulty_levels=[1, 2, 3, 4, 5],
             cognitive_operations=["Full Spectrum Visual & Mathematical Reasoning"],
             evidence_types=["multi_modal_evidence"],

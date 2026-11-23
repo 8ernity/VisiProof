@@ -37,6 +37,35 @@ export interface GenerationSpec {
   defect_options?: DefectOptions;
 }
 
+export interface GenerationRunResult {
+  run_id: string;
+  status: string;
+  manifest: {
+    pipeline_version: string;
+    total_generated: number;
+    total_accepted: number;
+    total_rejected: number;
+    config: GenerationSpec;
+  };
+}
+
+export interface EvaluationRunResult {
+  evaluation_id: string;
+  status: string;
+  summary: Pick<EvaluationSummary, "run_id" | "model_id" | "successful_requests" | "failed_requests" | "correct_count" | "accuracy">;
+}
+
+async function requestError(response: Response, fallback: string): Promise<string> {
+  const body = await response.json().catch(() => null);
+  if (typeof body?.detail === "string") return body.detail;
+  if (Array.isArray(body?.detail)) {
+    return body.detail.map((item: { loc?: unknown[]; msg?: string }) =>
+      `${item.loc?.filter(part => part !== "body").join(".") || "Request"}: ${item.msg || "Invalid value"}`
+    ).join("; ");
+  }
+  return fallback;
+}
+
 export interface RunSummary {
   run_id: string;
   status: string;
@@ -46,6 +75,7 @@ export interface RunSummary {
   total_generated: number;
   total_accepted: number;
   total_rejected: number;
+  difficulty_distribution?: Record<string, { generated: number; accepted: number; rejected: number }>;
   artifacts: Record<string, string>;
   created_at: string;
 }
@@ -125,9 +155,11 @@ export interface EvaluationSummary {
   failed_requests: number;
   correct_count: number;
   accuracy: number | null;
-  is_mock?: boolean;
-  difficulty_breakdown: Record<string, { total: number; correct: number; failed: number; accuracy: number }>;
-  task_type_breakdown: Record<string, { total: number; correct: number; failed: number; accuracy: number }>;
+  is_mock?: boolean | null;
+  provider_id?: string;
+  evaluation_mode?: "simulated" | "live" | "unverified";
+  difficulty_breakdown: Record<string, { total: number; correct: number; failed: number; accuracy: number | null }>;
+  task_type_breakdown: Record<string, { total: number; correct: number; failed: number; accuracy: number | null }>;
   created_at: string;
   predictions?: Array<{
     task_id: string;
@@ -154,15 +186,14 @@ export async function fetchFamilies(): Promise<FamilyMetadata[]> {
   return res.json();
 }
 
-export async function createGenerationRun(spec: GenerationSpec) {
+export async function createGenerationRun(spec: GenerationSpec): Promise<GenerationRunResult> {
   const res = await fetch("/api/v1/runs", {
     method: "POST",
     headers: { "Content-Type": "application/json" },
     body: JSON.stringify(spec),
   });
   if (!res.ok) {
-    const err = await res.json().catch(() => ({ detail: "Generation failed" }));
-    throw new Error(err.detail || "Failed to generate run");
+    throw new Error(await requestError(res, "Failed to generate run"));
   }
   return res.json();
 }
@@ -265,9 +296,9 @@ export async function downloadDatasetExport(
 
 export async function startEvaluation(
   runId: string,
-  payload: { model_id: string; provider: string; api_key?: string; sample_size?: number },
+  payload: { model_id: string; provider: string; api_key?: string; sample_size?: number; retry_failed_from?: string },
   reviewerKey?: string,
-) {
+): Promise<EvaluationRunResult> {
   const headers: Record<string, string> = { "Content-Type": "application/json" };
   if (reviewerKey) {
     headers["X-Reviewer-Key"] = reviewerKey;
@@ -278,8 +309,7 @@ export async function startEvaluation(
     body: JSON.stringify(payload),
   });
   if (!res.ok) {
-    const err = await res.json().catch(() => ({ detail: "Evaluation failed" }));
-    throw new Error(err.detail || "Failed to start evaluation");
+    throw new Error(await requestError(res, "Failed to start evaluation"));
   }
   return res.json();
 }

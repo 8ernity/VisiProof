@@ -1,6 +1,6 @@
 "use client";
 
-import React, { useEffect, useState } from "react";
+import React, { useEffect, useState, useRef } from "react";
 import {
   X,
   ShieldCheck,
@@ -71,6 +71,9 @@ export default function ReviewerDrawer({
   const [imageError, setImageError] = useState(false);
 
   const [copiedAnswer, setCopiedAnswer] = useState(false);
+  const authenticatedKey = useRef("");
+  const isAuthorized = Boolean(reviewerKey && authenticatedKey.current === reviewerKey &&
+    reviewData?.task.task_id === task?.task_id && reviewData?.task.run_id === runId && reviewData?.reviewer_answer_key);
 
   // Keyboard shortcut: Escape to close
   useEffect(() => {
@@ -94,39 +97,35 @@ export default function ReviewerDrawer({
     if (!isOpen || !task || !runId) return;
 
     let isMounted = true;
+    authenticatedKey.current = "";
+    setReviewData(null);
     setLoading(true);
     setAuthError(null);
     setImageError(false);
     setImageLoaded(false);
 
-    fetchPublicTaskDetails(runId, task.task_id)
-      .then((pubData) => {
-        if (!isMounted) return;
-        setReviewData(pubData);
-
-        if (reviewerKey) {
-          fetchTaskReview(runId, task.task_id, reviewerKey)
-            .then((privData) => {
-              if (isMounted) {
-                setReviewData(privData);
-                setAuthError(null);
-              }
-            })
-            .catch((err: any) => {
-              if (isMounted) {
-                setAuthError(err.message || "Invalid or rejected Reviewer Key");
-              }
-            });
+    const load = async () => {
+      if (reviewerKey) {
+        try {
+          const privateData = await fetchTaskReview(runId, task.task_id, reviewerKey);
+          if (!isMounted) return;
+          authenticatedKey.current = reviewerKey;
+          setReviewData(privateData);
+          return;
+        } catch (err: any) {
+          if (!isMounted) return;
+          authenticatedKey.current = "";
+          setAuthError(err.message || "Reviewer authorization failed.");
         }
-      })
-      .catch((err: any) => {
-        if (isMounted) {
-          setAuthError(err.message || "Failed to load public task info");
-        }
-      })
-      .finally(() => {
-        if (isMounted) setLoading(false);
-      });
+      }
+      try {
+        const publicData = await fetchPublicTaskDetails(runId, task.task_id);
+        if (isMounted) setReviewData(publicData);
+      } catch {
+        if (isMounted && !reviewerKey) setAuthError("Task information is unavailable. Private answers and masks require reviewer authorization.");
+      }
+    };
+    load().finally(() => { if (isMounted) setLoading(false); });
 
     return () => {
       isMounted = false;
@@ -135,11 +134,15 @@ export default function ReviewerDrawer({
 
   // Load Mask binary blob
   useEffect(() => {
-    if (!isOpen || !task || !runId || !reviewerKey || !showMask) {
+    setMaskBlobUrl(null);
+    setMaskAvailable(null);
+    if (!isOpen || !task || !runId || !isAuthorized || !showMask) {
+      setMaskLoading(false);
       return;
     }
 
     let isMounted = true;
+    let objectUrl: string | null = null;
     setMaskLoading(true);
 
     const maskUrl = getTaskMaskUrl(runId, task.task_id);
@@ -155,7 +158,7 @@ export default function ReviewerDrawer({
         }
         const blob = await res.blob();
         if (!isMounted) return;
-        const objectUrl = URL.createObjectURL(blob);
+        objectUrl = URL.createObjectURL(blob);
         setMaskBlobUrl(objectUrl);
         setMaskAvailable(true);
       })
@@ -171,11 +174,11 @@ export default function ReviewerDrawer({
 
     return () => {
       isMounted = false;
-      if (maskBlobUrl) {
-        URL.revokeObjectURL(maskBlobUrl);
+      if (objectUrl) {
+        URL.revokeObjectURL(objectUrl);
       }
     };
-  }, [isOpen, task, runId, reviewerKey, showMask]);
+  }, [isOpen, task, runId, reviewerKey, isAuthorized, showMask]);
 
   const handleInlineKeySubmit = (e: React.FormEvent) => {
     e.preventDefault();
@@ -194,9 +197,7 @@ export default function ReviewerDrawer({
   if (!isOpen || !task) return null;
 
   const imageUrl = getTaskImageUrl(runId, task.task_id);
-  const isAuthorized = Boolean(reviewData?.reviewer_answer_key);
-
-  const rawInstances: any[] =
+  const rawInstances: any[] = !isAuthorized ? [] :
     (reviewData?.scene_annotation?.instances as any[]) ||
     (reviewData?.reviewer_answer_key?.oracle_inputs?.instances as any[]) ||
     [];
@@ -265,6 +266,9 @@ export default function ReviewerDrawer({
             <p className="text-sm font-semibold text-[#16161A] dark:text-zinc-100 leading-relaxed">
               {task.question}
             </p>
+            {reviewData && <p className="text-xs mt-2">Validation: {reviewData.validation?.accepted ? "accepted" : "rejected"}
+              {!reviewData.validation?.accepted && ` · ${reviewData.validation?.rejection_codes?.join(", ") || "Independent validation did not pass"}`}
+            </p>}
           </div>
 
           {/* Top Sleek Dark-Framed Inspection Stage */}
@@ -288,7 +292,7 @@ export default function ReviewerDrawer({
                   B-Boxes ({instances.length})
                 </button>
 
-                {reviewerKey && (
+                {isAuthorized && (
                   <button
                     type="button"
                     onClick={() => setShowMask(!showMask)}
@@ -312,8 +316,10 @@ export default function ReviewerDrawer({
                   <p>Image not found or rendering unavailable.</p>
                 </div>
               ) : (
-                <div className="relative inline-block max-w-full bg-white dark:bg-[#F8F9FC] p-2 rounded-xl shadow-md">
+                <div className="inline-block max-w-full bg-white dark:bg-[#F8F9FC] p-2 rounded-xl shadow-md">
+                <div data-testid="reviewer-specimen" className="relative inline-block align-top max-w-full">
                   <img
+                    data-testid="reviewer-challenge-image"
                     src={imageUrl}
                     alt={task.task_id}
                     onLoad={(e) => {
@@ -325,12 +331,13 @@ export default function ReviewerDrawer({
                       setImageLoaded(true);
                     }}
                     onError={() => setImageError(true)}
-                    className="max-h-[360px] w-auto object-contain block rounded-lg select-none"
+                    className="max-h-[360px] max-w-full h-auto w-auto object-contain block rounded-lg select-none"
                   />
 
                   {/* SVG Bounding Boxes Overlay */}
                   {imageLoaded && showBBoxes && instances.length > 0 && (
                     <svg
+                      data-testid="reviewer-box-overlay"
                       viewBox={`0 0 ${imageDims.width} ${imageDims.height}`}
                       className="absolute inset-0 w-full h-full pointer-events-none"
                     >
@@ -373,14 +380,16 @@ export default function ReviewerDrawer({
                   )}
 
                   {/* Mask Layer */}
-                  {showMask && maskBlobUrl && (
+                  {isAuthorized && imageLoaded && showMask && maskBlobUrl && (
                     <img
+                      data-testid="reviewer-mask-overlay"
                       src={maskBlobUrl}
                       alt="Segmentation mask"
                       className="absolute inset-0 w-full h-full object-contain pointer-events-none mix-blend-screen"
                       style={{ opacity: maskOpacity }}
                     />
                   )}
+                </div>
                 </div>
               )}
             </div>
@@ -512,7 +521,7 @@ export default function ReviewerDrawer({
                 <div className="bento-inner p-4 space-y-3">
                   <div className="flex items-center justify-between text-xs font-bold text-[#16161A] dark:text-zinc-100">
                     <span>Contract Verification Checks</span>
-                    <span className="text-emerald-600 dark:text-emerald-400 font-mono text-[10px]">ALL PASS</span>
+                    <span className="text-emerald-600 dark:text-emerald-400 font-mono text-[10px]">{reviewData.validation.checks.filter(check => check.passed).length}/{reviewData.validation.checks.length} PASS</span>
                   </div>
                   <div className="space-y-1.5">
                     {reviewData.validation.checks.map((chk, i) => (

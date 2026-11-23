@@ -4,6 +4,8 @@
 
 VisiProof AI is an end-to-end benchmark factory and evaluation platform for synthetic visual intelligence in manufacturing quality inspection and visual reasoning.
 
+Current MVP verification (2026-11-24, `Talukdar`): [report](docs/mvp_verification_report.md), [seven-defect audit](docs/post_integration_audit.md), and [20-task live evaluation plan](docs/live_evaluation_plan.md). Public exports remain public during reviewer sessions; statistics come from persisted records. Mock evaluation is explicitly SIMULATED. OpenRouter and direct OpenAI are separately integrated; live execution requires credentials and project-owner approval. This is a controlled synthetic benchmark, not an industrial inspection certification.
+
 To support parallel hackathon collaboration across our three team members, the repository is partitioned into clear ownership domains:
 - **Member 1 (Core Platform & AI Evaluation):** Preserved & Operational backend, SQLite database, run orchestration, dataset exports, and multimodal model evaluators.
 - **Member 2 (Computer Vision & Benchmark Engineering):** Implemented CPU defect synthesis, four surfaces, five question categories across L1–L5, independent validation and adapters. See [verification evidence](FINAL_VERIFICATION_REPORT.md).
@@ -46,6 +48,12 @@ This automatically initializes:
 
 # Reproduce CPU benchmarks, a 25-task demo, exports and a simulated evaluation
 .venv\Scripts\python.exe scripts/verify_member2.py --output-dir data/runs/member2_verification
+
+# In apps/web: locked install, component behavior tests and production build
+cd apps/web
+npm ci
+npm test
+npm run build
 ```
 
 ---

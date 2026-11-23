@@ -7,17 +7,56 @@ and privileged reference answer keys.
 from __future__ import annotations
 
 import datetime
+import hashlib
+import json
 from typing import Any, Dict, List, Literal, Optional
-from pydantic import BaseModel, Field, field_validator
+from pydantic import BaseModel, Field, computed_field, field_validator
+
+PUBLIC_VALIDATION_CODES = frozenset("""mask_shape_alignment mask_values_binary mask_instance_alignment
+    instance_labels_match component_count_match render_mask_alignment instances scene_integrity question_contract
+    question_visibility region_boundary_margin half_boundary_margin quadrant_boundary_margin unique_extremum
+    spatial_boundary_margin comparison_precondition ambiguity_tie_check answer_recomputation
+    rendered_chart_file_valid operands_visible_in_chart numerical_bars_visible_and_positive independent_data_recomputation
+    rendered_image_valid annotation_coordinate_in_bounds evidence_mark_pixel_grounded answer_ground_truth_present
+    prompt_text_valid image_file_exists image_file_missing rendered_pixel_needle_geometry
+    independent_geometric_answer_recomputation non_empty_prompt""".split())
+
+
+def public_validation_code(code: Any) -> str:
+    return code if isinstance(code, str) and code in PUBLIC_VALIDATION_CODES else "other_validation_failure"
+
+
+def evaluation_mode(is_mock: Optional[bool], provider_id: str, successful_requests: int) -> str:
+    """Only label proven real-provider successes as live evidence."""
+    if is_mock is True:
+        return "simulated"
+    if is_mock is False and provider_id in {"openrouter", "openai"} and successful_requests > 0:
+        return "live"
+    return "unverified"
+
+
+def public_task_set_sha256(tasks: List[TaskRecord]) -> str:
+    """Hash public task content independently of artifact location and input order."""
+    records = [task.to_public_safe().model_dump(exclude={"image_path", "schema_version"})
+               for task in sorted(tasks, key=lambda task: task.task_id)]
+    return hashlib.sha256(json.dumps(records, sort_keys=True, separators=(",", ":"),
+                                    ensure_ascii=False).encode("utf-8")).hexdigest()
 
 
 def public_run_metadata(record: Dict[str, Any]) -> Dict[str, Any]:
     """Keep renderer choices and fixed instance counts in reviewer storage."""
-    result = dict(record)
-    result["config"] = {k: v for k, v in record.get("config", {}).items() if k != "defect_options"}
+    allowed = {"run_id", "status", "pipeline_version", "family", "total_generated", "total_accepted", "total_rejected",
+               "created_at", "difficulty_distribution", "images_generated", "questions_generated", "family_distribution",
+               "task_type_distribution", "dataset_version", "dataset_sha256", "dataset_hash_scope", "generator_sources",
+               "export_scope", "exported_tasks", "exported_task_set_sha256", "exported_task_hash_scope"}
+    result = {key: value for key, value in record.items() if key in allowed}
+    result["config"] = {k: v for k, v in record.get("config", {}).items()
+                        if k in {"family", "task_types", "difficulty_levels", "count", "seed", "output_format"}}
     result["artifacts"] = {k: v for k, v in record.get("artifacts", {}).items()
                            if k in {"tasks", "tasks_parquet", "validation", "validation_parquet", "manifest", "images_dir"}}
-    result.pop("class_distribution", None)
+    if "generator_sources" in result:
+        result["generator_sources"] = {key: value for key, value in result["generator_sources"].items()
+            if key in {"visiproof_procedural", "question_factory", "independent_validator", "trace_commit", "grip_commit", "codebased_commit"}}
     return result
 
 
@@ -152,9 +191,10 @@ class ValidationCheck(BaseModel):
 
     def to_public_safe(self) -> ValidationCheck:
         """Sanitize check record to ensure zero ground truth or answer leakage."""
-        safe_detail = "Check passed" if self.passed else f"Check failed: {self.name}"
+        safe_name = public_validation_code(self.name)
+        safe_detail = "Check passed" if self.passed else f"Check failed: {safe_name}"
         return ValidationCheck(
-            name=self.name,
+            name=safe_name,
             passed=self.passed,
             details=safe_detail,
         )
@@ -174,7 +214,7 @@ class ValidationReportRecord(BaseModel):
             task_id=self.task_id,
             accepted=self.accepted,
             checks=[c.to_public_safe() for c in self.checks],
-            rejection_codes=self.rejection_codes,
+            rejection_codes=sorted({public_validation_code(code) for code in self.rejection_codes}),
             validator_version=self.validator_version,
         )
 
@@ -183,6 +223,9 @@ class RunManifest(BaseModel):
     """Metadata manifest describing an entire benchmark generation run."""
     run_id: str = Field(..., description="Unique run identifier")
     pipeline_version: str = Field(default="2.0.0", description="Pipeline code version")
+    dataset_version: str = "2.0"
+    dataset_sha256: Optional[str] = None
+    dataset_hash_scope: str = "all_generated_tasks"
     created_at: str = Field(default_factory=lambda: datetime.datetime.now(datetime.timezone.utc).isoformat())
     generator_sources: Dict[str, str] = Field(default_factory=dict, description="Upstream repository commits")
     total_generated: int = Field(default=0, ge=0)
@@ -202,6 +245,9 @@ class ModelPrediction(BaseModel):
     evaluation_id: str = Field(..., description="Evaluation execution identifier")
     task_id: str = Field(..., description="Target task identifier")
     model_id: str = Field(..., description="Evaluated vision-language model ID")
+    is_mock: Optional[bool] = None
+    provider_id: str = "unknown"
+    provenance: Dict[str, Any] = Field(default_factory=dict)
     response_text: str = Field(default="", description="Raw model response")
     parsed_answer: Optional[str] = Field(default=None, description="Extracted answer candidate")
     status: Literal["succeeded", "failed", "skipped"] = Field(..., description="API call status")
@@ -218,7 +264,9 @@ class EvaluationSummary(BaseModel):
     evaluation_id: str
     run_id: str
     model_id: str
-    is_mock: bool = Field(default=False, description="Whether this is a simulated/mock evaluation")
+    is_mock: Optional[bool] = Field(default=False, description="Whether this is simulated; None for unverified legacy data")
+    provider_id: str = "unknown"
+    provenance: Dict[str, Any] = Field(default_factory=dict)
     total_tasks: int = 0
     evaluated_tasks: int = 0
     successful_requests: int = 0
@@ -231,3 +279,8 @@ class EvaluationSummary(BaseModel):
     class_breakdown: Dict[str, Dict[str, Any]] = Field(default_factory=dict)
     error_examples: List[Dict[str, Any]] = Field(default_factory=list)
     created_at: str = Field(default_factory=lambda: datetime.datetime.now(datetime.timezone.utc).isoformat())
+
+    @computed_field
+    @property
+    def evaluation_mode(self) -> str:
+        return evaluation_mode(self.is_mock, self.provider_id, self.successful_requests)

@@ -85,7 +85,7 @@ export default function SettingsView({
           Settings &amp; Access Controls
         </h2>
         <p className="text-xs text-[#6E6E7A] dark:text-[#A1A1B3] mt-1 leading-relaxed">
-          Manage workspace themes, ground-truth reviewer keys, ephemeral frontier model tokens, and serialization defaults.
+          Manage workspace themes, reviewer access, your OpenRouter session override, and export defaults.
         </p>
       </div>
 
@@ -184,7 +184,7 @@ export default function SettingsView({
               reviewerKey ? "bg-[#ECFDF5] dark:bg-emerald-950/40 text-[#065F46] dark:text-emerald-300 border-[#A7F3D0] dark:border-emerald-600/30" : "bg-zinc-100 dark:bg-white/10 text-zinc-600 dark:text-zinc-300 border-zinc-200 dark:border-white/10"
             }`}
           >
-            {reviewerKey ? "AUTHENTICATED" : "LOCKED"}
+            {reviewerKey ? "CONFIGURED" : "LOCKED"}
           </span>
         </div>
 
@@ -251,10 +251,10 @@ export default function SettingsView({
             </div>
             <div>
               <h3 className="text-sm font-bold text-[#16161A] dark:text-[#F4F4F8]">
-                Frontier Model API Key (Session Override)
+                OpenRouter API Key (Session Override)
               </h3>
               <p className="text-xs text-[#6E6E7A] dark:text-[#A1A1B3] mt-0.5">
-                Supply your own OpenRouter token for live GPT-4o, Claude 3.5 Sonnet, or Gemini evaluations.
+                Used only for OpenRouter evaluations. Direct OpenAI uses a separate server-configured OpenAI key and requires reviewer authorization; this override is never sent to OpenAI.
               </p>
             </div>
           </div>
@@ -264,7 +264,7 @@ export default function SettingsView({
               apiKeyOverride ? "bg-[#ECFDF5] dark:bg-emerald-950/40 text-[#065F46] dark:text-emerald-300 border-[#A7F3D0] dark:border-emerald-600/30" : "bg-zinc-100 dark:bg-white/10 text-zinc-600 dark:text-zinc-300 border-zinc-200 dark:border-white/10"
             }`}
           >
-            {apiKeyOverride ? "ACTIVE OVERRIDE" : "SERVER DEFAULT"}
+            {apiKeyOverride ? "CONFIGURED" : "NO OVERRIDE"}
           </span>
         </div>
 

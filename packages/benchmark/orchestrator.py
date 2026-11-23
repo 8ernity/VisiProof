@@ -28,6 +28,7 @@ from .schemas import (
     TaskRecord,
     ValidationCheck,
     ValidationReportRecord,
+    public_task_set_sha256,
 )
 from .storage import BenchmarkStorage
 
@@ -523,6 +524,7 @@ class BenchmarkOrchestrator:
         )
 
         # 1. Export artifact files to filesystem
+        manifest.dataset_sha256 = public_task_set_sha256(task_records)
         DatasetExporter.export_run_artifacts(
             run_dir=run_dir,
             manifest=manifest,

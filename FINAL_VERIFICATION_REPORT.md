@@ -1,5 +1,7 @@
 # VisiProof AI — Member 2 Final Verification Report
 
+**Later frontend/backend test addendum:** At committed revision `8173277` on `Talukdar`, a fresh run passed 359 backend tests, the frontend production build and 46 live HTTP assertions. Real browser checks also found unresolved analytics, export-labeling, overlay, storage-configuration and UI defects. See [the detailed frontend/backend testing report](docs/FRONTEND_BACKEND_TEST_REPORT.md). The earlier Member 2 approval below does not certify these broader frontend behaviors. No application source fixes were made during that testing session.
+
 Verification date: 2026-11-23, Asia/Calcutta. Starting and final HEAD: `32a19b9604678fa0b37855b5be28c0fabb21e64b`.
 
 **Member 2 implementation: PASS.** Exactly three specialized implementation agents worked under supervisor review. All required gates passed after corrections. Changes remain uncommitted; no pushes or paid model calls were performed. This report supersedes the historical readiness claims in earlier reports and does not certify production deployment or industrial realism.
@@ -110,3 +112,11 @@ The renderers produce controlled procedural examples rather than validated photo
 Browser behavior, deployment, sustained-load memory behavior, and two real provider evaluations remain untested. The unchanged Next/PostCSS audit findings need a separate dependency upgrade and compatibility check before deployment.
 
 **Final overall Member 2 quality judgment: 96/100, APPROVED for the implemented scope with these disclosed limits. No commits or pushes.**
+
+## Post-integration MVP verification — 2026-11-24
+
+The Talukdar working tree now fixes all seven integration findings and passes independent supervisor verification: **502 backend tests**, **20 original CV acceptance-file tests**, **26 focused integration tests**, **79 frontend behavior tests**, clean production build, pip consistency and zero npm audit vulnerabilities. No original CV implementation/acceptance assertions changed.
+
+The production browser generated50tasks (46accepted/4rejected), reviewed a retained rejection, persisted46SIMULATEDpredictions across refresh/API restart, downloaded and verified both public formats, denied unauthorized private inspection and passed measured desktop/mobile checks. A21.35MBexport transfer improved45.198s→2.728s after correcting binary-line streaming. All70original rows/oldvalues across6tables remain intact.
+
+See [the current MVP report](docs/mvp_verification_report.md), [audit and scored gates](docs/post_integration_audit.md), [improvement plan](docs/mvp_improvement_plan.md) and [exact live-evaluation plan](docs/live_evaluation_plan.md). DirectOpenAI and OpenRouter integration contracts pass; actual live20×2evaluation is **BLOCKED** pending credentials and explicit owner approval. This is localMVP approval, not production certification. No commit,push orpaidprovidercall was made.

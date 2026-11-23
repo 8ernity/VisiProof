@@ -1,6 +1,6 @@
 "use client";
 
-import React, { useState, useEffect } from "react";
+import React, { useState, useEffect, useRef } from "react";
 import {
   Cpu,
   PlayCircle,
@@ -23,9 +23,11 @@ import {
 import {
   RunSummary,
   EvaluationSummary,
+  EvaluationRunResult,
   startEvaluation,
   fetchRunEvaluations,
 } from "../lib/api";
+import { evaluationMode } from "../lib/metrics";
 
 interface EvaluationViewProps {
   selectedRunId: string | null;
@@ -39,10 +41,16 @@ interface EvaluationViewProps {
 interface ModelOption {
   id: string;
   name: string;
-  provider: "mock" | "openrouter";
+  provider: "mock" | "openrouter" | "openai";
   description: string;
   badge: string;
   tagline: string;
+}
+
+interface PendingEvaluation {
+  runId: string;
+  model: ModelOption;
+  sampleSize: number;
 }
 
 const AVAILABLE_MODELS: ModelOption[] = [
@@ -50,33 +58,25 @@ const AVAILABLE_MODELS: ModelOption[] = [
     id: "mock_vision_v1",
     name: "Mock Vision Evaluator",
     provider: "mock",
-    description: "Deterministic offline simulation with realistic metrological error distribution. Zero cost.",
-    badge: "Local Mock",
+    description: "Offline simulated responses for checking the workflow. Scores do not measure a real vision model. Zero cost.",
+    badge: "SIMULATED",
     tagline: "Offline Simulator",
   },
   {
-    id: "openai/gpt-4o",
-    name: "OpenAI GPT-4o",
+    id: "google/gemini-2.5-flash",
+    name: "Gemini 2.5 Flash",
     provider: "openrouter",
-    description: "Flagship omni-modal visual reasoning architecture for fine dial tick reading and defect classification.",
+    description: "Live evaluation through OpenRouter. Requires an OpenRouter override or authorized server credentials.",
     badge: "OpenRouter",
-    tagline: "Frontier Vision",
+    tagline: "Live provider",
   },
   {
-    id: "anthropic/claude-3.5-sonnet",
-    name: "Anthropic Claude 3.5 Sonnet",
-    provider: "openrouter",
-    description: "SOTA visual reasoning model with exceptional scientific bar chart analysis and sub-interval interpolation.",
-    badge: "OpenRouter",
-    tagline: "SOTA Reasoning",
-  },
-  {
-    id: "google/gemini-pro-1.5",
-    name: "Google Gemini 1.5 Pro",
-    provider: "openrouter",
-    description: "Long-context multimodal architecture capable of high-density tabular chart aggregation queries.",
-    badge: "OpenRouter",
-    tagline: "High Capacity",
+    id: "gpt-6-luna",
+    name: "OpenAI GPT-6 Luna",
+    provider: "openai",
+    description: "Live evaluation directly through OpenAI. Requires a reviewer key and server-configured OpenAI credentials.",
+    badge: "Direct OpenAI",
+    tagline: "Live provider",
   },
 ];
 
@@ -89,7 +89,7 @@ export default function EvaluationView({
   onOpenGenerator,
 }: EvaluationViewProps) {
   const currentRun = runs.find((r) => r.run_id === selectedRunId) || null;
-  const maxAvailableTasks = currentRun?.total_accepted || currentRun?.total_generated || 10;
+  const maxAvailableTasks = currentRun?.total_accepted ?? 0;
 
   const [selectedModelId, setSelectedModelId] = useState<string>("mock_vision_v1");
   const [sampleSize, setSampleSize] = useState<number>(Math.min(10, maxAvailableTasks));
@@ -98,97 +98,179 @@ export default function EvaluationView({
   // Execution state
   const [isRunning, setIsRunning] = useState(false);
   const [progressMsg, setProgressMsg] = useState("");
-  const [progressPercent, setProgressPercent] = useState(0);
+  const [elapsedSeconds, setElapsedSeconds] = useState(0);
   const [evalError, setEvalError] = useState<string | null>(null);
 
   // Past evaluations for this run
   const [evaluations, setEvaluations] = useState<EvaluationSummary[]>([]);
   const [loadingHistory, setLoadingHistory] = useState(false);
+  const [retryTarget, setRetryTarget] = useState<EvaluationSummary | null>(null);
+  const [lastResult, setLastResult] = useState<EvaluationRunResult | null>(null);
+  const [pendingEvaluation, setPendingEvaluation] = useState<PendingEvaluation | null>(null);
+  const historyVersion = useRef(0);
+  const activeRun = useRef(selectedRunId);
+  const requestInFlight = useRef(false);
+  const retryDialogRef = useRef<HTMLDialogElement>(null);
+  const retryTriggerRef = useRef<HTMLButtonElement | null>(null);
+  const selectedModel = AVAILABLE_MODELS.find(model => model.id === selectedModelId);
+
+  useEffect(() => {
+    if (!isRunning) return;
+    const started = Date.now();
+    const timer = setInterval(() => setElapsedSeconds(Math.floor((Date.now() - started) / 1000)), 1000);
+    return () => clearInterval(timer);
+  }, [isRunning]);
 
   // Adapt sample size when run changes
   useEffect(() => {
     if (currentRun) {
-      const runTotal = currentRun.total_accepted || currentRun.total_generated || 10;
-      setSampleSize((prev) => Math.min(prev, runTotal) || runTotal);
+      const runTotal = currentRun.total_accepted;
+      setSampleSize(prev => Math.min(Math.max(1, prev), runTotal));
     }
   }, [currentRun]);
 
   // Sync apiKeyOverride
   useEffect(() => {
-    if (apiKeyOverride) setLocalApiKey(apiKeyOverride);
+    setLocalApiKey(apiKeyOverride);
   }, [apiKeyOverride]);
 
   // Load evaluations history
   const loadHistory = async () => {
     if (!selectedRunId) return;
+    const version = ++historyVersion.current;
     setLoadingHistory(true);
     try {
       const list = await fetchRunEvaluations(selectedRunId);
-      setEvaluations(list);
-    } catch {
-      // ignore
+      if (version === historyVersion.current) setEvaluations(list);
+    } catch (err: any) {
+      if (version === historyVersion.current) setEvalError(err.message || "Evaluation history could not be loaded.");
     } finally {
-      setLoadingHistory(false);
+      if (version === historyVersion.current) setLoadingHistory(false);
     }
   };
 
   useEffect(() => {
+    activeRun.current = selectedRunId;
+    setEvaluations([]);
+    setRetryTarget(null);
+    setPendingEvaluation(null);
+    setEvalError(null);
+    setLastResult(null);
+    setProgressMsg(isRunning ? "An evaluation for the previously selected run is still finishing…" : "");
     loadHistory();
+    return () => { historyVersion.current += 1; };
   }, [selectedRunId]);
+
+  useEffect(() => {
+    if (!retryTarget && !pendingEvaluation) return;
+    const dialog = retryDialogRef.current;
+    dialog?.showModal();
+    return () => {
+      dialog?.close();
+      retryTriggerRef.current?.focus();
+    };
+  }, [retryTarget, pendingEvaluation]);
+
+  const authorizationError = (provider: ModelOption["provider"]) => {
+    if (provider === "openai" && !reviewerKey) return "Direct OpenAI requires reviewer authorization and a server-configured OpenAI key. The OpenRouter override cannot be used for OpenAI.";
+    if (provider === "openrouter" && !localApiKey && !reviewerKey) return "OpenRouter requires an OpenRouter API key override or reviewer authorization for server credentials.";
+    return null;
+  };
 
   // Handle Trigger Evaluation
   const handleRunEvaluation = async (e: React.FormEvent) => {
     e.preventDefault();
-    if (!selectedRunId) return;
+    if (!selectedRunId || maxAvailableTasks === 0 || sampleSize < 1 || isRunning || requestInFlight.current) return;
 
-    const selectedModel = AVAILABLE_MODELS.find((m) => m.id === selectedModelId);
     if (!selectedModel) return;
-
-    if (selectedModel.provider === "openrouter" && !localApiKey && !reviewerKey) {
-      setEvalError(
-        "OpenRouter live evaluation requires either a session OpenRouter API Key or Reviewer Key authorization."
-      );
+    const error = authorizationError(selectedModel.provider);
+    if (error) {
+      setEvalError(error);
       return;
     }
+    const request = { runId: selectedRunId, model: selectedModel, sampleSize };
+    if (selectedModel.provider !== "mock") {
+      retryTriggerRef.current = e.currentTarget?.querySelector<HTMLButtonElement>('button[type="submit"]') ?? null;
+      setRetryTarget(null);
+      setPendingEvaluation(request);
+      return;
+    }
+    await executeEvaluation(request);
+  };
 
+  const executeEvaluation = async (request: PendingEvaluation) => {
+    if (requestInFlight.current || isRunning || request.runId !== selectedRunId || request.runId !== activeRun.current) return;
+    const error = authorizationError(request.model.provider);
+    setPendingEvaluation(null);
+    if (error) { setEvalError(error); return; }
+    const { runId, model, sampleSize: requestedCount } = request;
+
+    requestInFlight.current = true;
     setIsRunning(true);
     setEvalError(null);
-    setProgressPercent(20);
-    setProgressMsg("Dispatching visual challenges to model inference pipeline...");
+    setLastResult(null);
+    setElapsedSeconds(0);
+    setProgressMsg(`Running ${model.name} on ${requestedCount} accepted tasks…`);
 
     try {
-      setProgressPercent(50);
-      setProgressMsg(`Sending benchmark queries to ${selectedModel.name}...`);
-
       const payload: {
         model_id: string;
         provider: string;
         api_key?: string;
         sample_size?: number;
       } = {
-        model_id: selectedModel.id,
-        provider: selectedModel.provider,
-        sample_size: sampleSize,
+        model_id: model.id,
+        provider: model.provider,
+        sample_size: requestedCount,
       };
 
-      if (localApiKey) {
+      if (localApiKey && model.provider === "openrouter") {
         payload.api_key = localApiKey;
       }
 
-      const result = await startEvaluation(selectedRunId, payload, reviewerKey);
-      setProgressPercent(100);
-      setProgressMsg("Evaluation complete! Compiling accuracy analytics...");
-
-      await loadHistory();
-
-      if (result && result.evaluation_id) {
-        setTimeout(() => {
-          onNavigateToResults(result.evaluation_id);
-        }, 500);
+      const result = await startEvaluation(runId, payload, reviewerKey);
+      if (activeRun.current === runId) {
+        setLastResult(result);
+        await loadHistory();
+        if (activeRun.current === runId && result.status === "completed") onNavigateToResults(result.evaluation_id);
       }
     } catch (err: any) {
-      setEvalError(err.message || "Evaluation protocol failed");
+      if (activeRun.current === runId) setEvalError(err.message || "Evaluation protocol failed");
     } finally {
+      requestInFlight.current = false;
+      setIsRunning(false);
+    }
+  };
+
+  const handleRetry = async () => {
+    if (!retryTarget || retryTarget.run_id !== selectedRunId || retryTarget.run_id !== activeRun.current || isRunning || requestInFlight.current || !["mock", "openrouter", "openai"].includes(retryTarget.provider_id || "")) return;
+    const error = authorizationError(retryTarget.provider_id as ModelOption["provider"]);
+    if (error) {
+      setEvalError(error);
+      setRetryTarget(null);
+      return;
+    }
+    const target = retryTarget;
+    requestInFlight.current = true;
+    setRetryTarget(null);
+    setIsRunning(true);
+    setElapsedSeconds(0);
+    setEvalError(null);
+    setLastResult(null);
+    setProgressMsg(`Retrying ${target.failed_requests} failed requests as a new evaluation…`);
+    try {
+      const result = await startEvaluation(target.run_id, {
+        model_id: target.model_id, provider: target.provider_id!, retry_failed_from: target.evaluation_id,
+        ...(target.provider_id === "openrouter" && localApiKey ? { api_key: localApiKey } : {}),
+      }, reviewerKey);
+      if (activeRun.current === target.run_id) {
+        setLastResult(result);
+        await loadHistory();
+      }
+    } catch (err: any) {
+      if (activeRun.current === target.run_id) setEvalError(err.message || "Retry could not be completed.");
+    } finally {
+      requestInFlight.current = false;
       setIsRunning(false);
     }
   };
@@ -196,7 +278,7 @@ export default function EvaluationView({
   // Safe accuracy formatter
   const formatAccuracy = (acc: number | null | undefined): string => {
     if (acc === null || acc === undefined || isNaN(acc)) {
-      return "—";
+      return "N/A";
     }
     return `${(acc * 100).toFixed(1)}%`;
   };
@@ -240,7 +322,7 @@ export default function EvaluationView({
 
   return (
     <div className="w-full max-w-[1720px] mx-auto space-y-5 pb-16">
-      {/* 2x2 Bento Model Selection Grid */}
+      {/* Evaluation provider choices */}
       <div className="bento-card p-5 sm:p-6 space-y-4">
         <div className="flex items-center justify-between">
           <div>
@@ -252,19 +334,20 @@ export default function EvaluationView({
             </p>
           </div>
           <span className="text-[11px] font-mono text-[#7C69EF] dark:text-[#9B8CFF] bg-[#ECE9FF] dark:bg-[#252140] px-2.5 py-0.5 rounded-md font-bold">
-            {AVAILABLE_MODELS.length} Models Ready
+            {AVAILABLE_MODELS.length} evaluation options
           </span>
         </div>
 
-        {/* 2x2 Grid of Bento Inner Cards */}
-        <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
+        <div className="grid grid-cols-1 md:grid-cols-3 gap-4">
           {AVAILABLE_MODELS.map((model) => {
             const isSelected = selectedModelId === model.id;
             return (
-              <div
+              <button
                 key={model.id}
+                type="button"
+                aria-pressed={isSelected}
                 onClick={() => setSelectedModelId(model.id)}
-                className={`bento-inner p-4 cursor-pointer hover-lift space-y-3 transition-all ${
+                className={`bento-inner p-4 text-left cursor-pointer hover-lift space-y-3 transition-all ${
                   isSelected
                     ? "border-[#16161A] dark:border-white ring-2 ring-[#16161A]/10 dark:ring-white/10 bg-white dark:bg-[#1E1E2C]"
                     : "hover:border-zinc-300 dark:hover:border-zinc-600 bg-white/50 dark:bg-[#14141C]/60"
@@ -309,7 +392,7 @@ export default function EvaluationView({
                     )}
                   </div>
                 </div>
-              </div>
+              </button>
             );
           })}
         </div>
@@ -352,30 +435,35 @@ export default function EvaluationView({
             </label>
             <input
               type="password"
-              placeholder="Leave blank to use mock evaluator or server key..."
+              placeholder="OpenRouter only; blank uses authorized server key"
               value={localApiKey}
+              disabled={selectedModel?.provider !== "openrouter"}
               onChange={(e) => setLocalApiKey(e.target.value)}
               className="bento-input w-full px-4 py-2 text-xs font-mono"
             />
           </div>
         </div>
+        <p className="text-[11px] text-[#6E6E7A] dark:text-[#A1A1B3]">
+          {selectedModel?.provider === "openai"
+            ? "Direct OpenAI uses only the server's OpenAI key and requires reviewer authorization. Your OpenRouter override is never sent to OpenAI."
+            : selectedModel?.provider === "openrouter"
+              ? "OpenRouter uses your session override, or its server key with reviewer authorization. Provider charges may apply."
+              : "The mock evaluator runs locally without provider credentials or charges."}
+        </p>
 
-        {/* Animated Progress Bar */}
+        {maxAvailableTasks === 0 && <p className="text-xs text-amber-800 dark:text-amber-300" role="status">This run has no accepted tasks. Inspect its rejected tasks or generate another run before evaluating.</p>}
+
+        {/* The synchronous API provides terminal results, not percentage progress. */}
         {isRunning && (
-          <div className="space-y-2 pt-2">
+          <div className="space-y-2 pt-2" role="status" aria-live="polite">
             <div className="flex items-center justify-between text-xs text-[#16161A] dark:text-zinc-100 font-semibold">
               <span className="flex items-center gap-2">
                 <RotateCw className="w-3.5 h-3.5 animate-spin text-[#7C69EF] dark:text-[#9B8CFF]" />
                 <span>{progressMsg}</span>
               </span>
-              <span className="font-mono">{progressPercent}%</span>
+              <span className="font-mono">{elapsedSeconds}s elapsed</span>
             </div>
-            <div className="w-full h-2 bg-[#EAEAF2] dark:bg-[#242432] rounded-[3px] overflow-hidden">
-              <div
-                className="h-full bg-[#7C69EF] rounded-[2px] transition-all duration-300"
-                style={{ width: `${progressPercent}%` }}
-              />
-            </div>
+            <p className="text-[11px] text-[#6E6E7A] dark:text-[#A1A1B3]">Progress is indeterminate. The server reports successful and failed requests when this evaluation finishes.</p>
           </div>
         )}
 
@@ -394,7 +482,7 @@ export default function EvaluationView({
           </span>
           <button
             type="submit"
-            disabled={isRunning}
+            disabled={isRunning || maxAvailableTasks === 0 || sampleSize < 1}
             className="btn-pill-dark px-6 py-2.5 text-xs font-bold disabled:opacity-50"
           >
             {isRunning ? (
@@ -411,6 +499,11 @@ export default function EvaluationView({
           </button>
         </div>
       </form>
+      {lastResult && lastResult.summary.run_id === selectedRunId && !isRunning && <div className="bento-card p-4 text-xs space-y-2" role="status">
+        <p className="font-semibold">Evaluation {lastResult.status}: {lastResult.summary.successful_requests} scored · {lastResult.summary.failed_requests} failed requests</p>
+        <p>Saved as {lastResult.evaluation_id}. Failed requests are unscored; retries require a separate confirmation.</p>
+        {lastResult.summary.run_id === selectedRunId && <button type="button" className="btn-pill-light" onClick={() => onNavigateToResults(lastResult.evaluation_id)}>Inspect saved results</button>}
+      </div>}
 
       {/* Clean Historical Evaluations Table */}
       <div className="bento-card p-5 sm:p-6 space-y-4">
@@ -431,7 +524,7 @@ export default function EvaluationView({
         {evaluations.length === 0 ? (
           <div className="bento-inner p-8 text-center text-xs text-[#6E6E7A] dark:text-[#A1A1B3] space-y-1">
             <p className="font-semibold text-zinc-700 dark:text-zinc-300">No evaluations recorded for this run</p>
-            <p>Run a mock or OpenRouter evaluation above to populate accuracy telemetry.</p>
+            <p>Run an offline simulation or a confirmed live evaluation above to record results.</p>
           </div>
         ) : (
           <div className="overflow-x-auto">
@@ -440,7 +533,7 @@ export default function EvaluationView({
                 <tr className="border-b border-zinc-200/80 dark:border-zinc-800 text-[10px] font-mono font-semibold text-[#6E6E7A] dark:text-[#A1A1B3] uppercase">
                   <th className="py-2.5 px-3">Model</th>
                   <th className="py-2.5 px-3">Accuracy</th>
-                  <th className="py-2.5 px-3">Sample Count</th>
+                  <th className="py-2.5 px-3">Scored / Failed requests</th>
                   <th className="py-2.5 px-3">Status</th>
                   <th className="py-2.5 px-3 text-right">Action</th>
                 </tr>
@@ -450,15 +543,16 @@ export default function EvaluationView({
                   <tr key={ev.evaluation_id} className="hover:bg-white/60 dark:hover:bg-white/[0.03] transition">
                     <td className="py-3 px-3">
                       <div className="font-bold text-[#16161A] dark:text-zinc-100">{ev.model_id}</div>
+                      <div className="text-[10px] font-semibold text-[#6E6E7A] dark:text-[#A1A1B3]">{evaluationMode(ev)} · Provider: {ev.provider_id || "unverified"}</div>
                       <div className="text-[10px] font-mono text-zinc-400">#{ev.evaluation_id.slice(-8)}</div>
                     </td>
                     <td className="py-3 px-3">
                       <span className="font-mono font-bold text-sm text-[#16161A] dark:text-zinc-100">
-                        {formatAccuracy(ev.accuracy)}
+                        {formatAccuracy(ev.successful_requests > 0 ? ev.correct_count / ev.successful_requests : null)} ({ev.correct_count}/{ev.successful_requests})
                       </span>
                     </td>
                     <td className="py-3 px-3 font-mono text-zinc-600 dark:text-zinc-400">
-                      {ev.evaluated_tasks || ev.total_tasks || 0} tasks
+                      {ev.successful_requests} scored / {ev.failed_requests} failed
                     </td>
                     <td className="py-3 px-3">
                       <span className="px-2 py-0.5 rounded-md text-[10px] font-semibold bg-[#ECFDF5] dark:bg-emerald-950/60 text-[#065F46] dark:text-emerald-300">
@@ -473,6 +567,11 @@ export default function EvaluationView({
                         <span>Insights</span>
                         <ChevronRight className="w-3 h-3" />
                       </button>
+                      {ev.failed_requests > 0 && ["mock", "openrouter", "openai"].includes(ev.provider_id || "") && <button
+                        type="button" disabled={isRunning} className="btn-pill-light text-[11px] py-1 px-3 mt-1 disabled:opacity-50"
+                        onClick={(event) => { retryTriggerRef.current = event.currentTarget; setPendingEvaluation(null); setRetryTarget(ev); }}>
+                        Retry {ev.failed_requests} failed requests
+                      </button>}
                     </td>
                   </tr>
                 ))}
@@ -481,6 +580,18 @@ export default function EvaluationView({
           </div>
         )}
       </div>
+      {(retryTarget?.run_id === selectedRunId || pendingEvaluation?.runId === selectedRunId) && <dialog ref={retryDialogRef} role="alertdialog" aria-modal="true" aria-labelledby="retry-evaluation-title"
+        aria-describedby="retry-evaluation-description" onCancel={() => { setRetryTarget(null); setPendingEvaluation(null); }}
+        className="m-auto w-[calc(100%-2rem)] max-w-md max-h-[calc(100dvh-2rem)] overflow-y-auto rounded-xl border border-zinc-200 bg-white p-5 space-y-4 text-[#16161A] shadow-xl backdrop:bg-black/50 dark:border-zinc-700 dark:bg-[#1C1C26] dark:text-[#F4F4F8]">
+          <h3 id="retry-evaluation-title" className="text-sm font-bold">{retryTarget ? "Confirm failed-request retry" : "Confirm live evaluation"}</h3>
+          <p id="retry-evaluation-description" className="text-xs">Send {retryTarget?.failed_requests ?? pendingEvaluation?.sampleSize} requests to {retryTarget?.model_id ?? pendingEvaluation?.model.id} through {retryTarget?.provider_id ?? pendingEvaluation?.model.provider}. Each request contains its original image and public question/options, without answer keys or masks.</p>
+          <p className="text-xs font-mono break-all">Run: {retryTarget?.run_id ?? pendingEvaluation?.runId}</p>
+          <p className="text-xs">This creates a new evaluation; previous results remain unchanged. {retryTarget?.provider_id === "mock" ? "This is an offline simulation." : "Provider charges may apply. Each task is attempted once; failed requests are not retried automatically."}</p>
+          <div className="flex gap-2 justify-end">
+            <button type="button" autoFocus className="btn-pill-light" onClick={() => { setRetryTarget(null); setPendingEvaluation(null); }}>{retryTarget ? "Cancel retry" : "Cancel evaluation"}</button>
+            <button type="button" className="btn-pill-dark" onClick={() => retryTarget ? handleRetry() : pendingEvaluation ? executeEvaluation(pendingEvaluation) : undefined}>Confirm {retryTarget?.failed_requests ?? pendingEvaluation?.sampleSize} requests</button>
+          </div>
+      </dialog>}
     </div>
   );
 }

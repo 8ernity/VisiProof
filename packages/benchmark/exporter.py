@@ -19,6 +19,8 @@ from .schemas import (
     TaskRecord,
     ValidationReportRecord,
     public_run_metadata,
+    TaskRecord,
+    public_task_set_sha256,
 )
 
 
@@ -116,7 +118,14 @@ class DatasetExporter:
             task_file = run_dir / "tasks.jsonl"
             if task_file.exists():
                 public_tasks = [json.loads(line) for line in task_file.read_text(encoding="utf-8").splitlines() if line.strip()]
-                public_tasks = [task for task in public_tasks if task.get("validation_status") == "accepted"]
+                public_tasks = [TaskRecord(**task).to_public_safe().model_dump()
+                                for task in public_tasks if task.get("validation_status") == "accepted"]
+            if output_format == "parquet":
+                if not (run_dir / "tasks.parquet").exists():
+                    raise FileNotFoundError("Requested Parquet export failed: 'tasks.parquet' was not found.")
+                frame = pd.read_parquet(run_dir / "tasks.parquet")
+                public_tasks = [TaskRecord(**record).to_public_safe().model_dump()
+                                for record in frame[frame["validation_status"].eq("accepted")].to_dict("records")]
         public_images = {task["image_path"] for task in public_tasks}
         public_ids = {task["task_id"] for task in public_tasks}
         with zipfile.ZipFile(zip_buffer, mode="w", compression=zipfile.ZIP_DEFLATED) as zf:
@@ -129,6 +138,9 @@ class DatasetExporter:
                     manifest = public_run_metadata(json.loads(manifest_path.read_text(encoding="utf-8")))
                     manifest["export_scope"] = "accepted_tasks"
                     manifest["exported_tasks"] = len(public_tasks)
+                    manifest["exported_task_set_sha256"] = public_task_set_sha256(
+                        [TaskRecord(**record) for record in public_tasks])
+                    manifest["exported_task_hash_scope"] = "accepted_tasks"
                     manifest["artifacts"] = {"tasks": f"tasks.{output_format}", "validation": f"validation.{output_format}",
                                              "manifest": "manifest.json", "images_dir": "images/"}
                     zf.writestr("manifest.json", json.dumps(manifest, indent=2))
@@ -140,11 +152,8 @@ class DatasetExporter:
                     if include_answer_key:
                         zf.write(tasks_pq, arcname="tasks.parquet")
                     else:
-                        frame = pd.read_parquet(tasks_pq)
-                        selected = frame[frame["validation_status"].eq("accepted")]
-                        public_images = set(selected["image_path"])
                         buffer = io.BytesIO()
-                        selected.to_parquet(buffer, index=False)
+                        pd.DataFrame(public_tasks, columns=list(TaskRecord.model_fields)).to_parquet(buffer, index=False)
                         zf.writestr("tasks.parquet", buffer.getvalue())
                 else:
                     raise FileNotFoundError(
@@ -171,8 +180,15 @@ class DatasetExporter:
                     val_pub_pq = run_dir / "validation_public.parquet"
                     if val_pub_pq.exists():
                         frame = pd.read_parquet(val_pub_pq)
+                        safe_records = []
+                        for record in frame[frame["task_id"].isin(public_ids)].to_dict("records"):
+                            if isinstance(record.get("checks"), str):
+                                record["checks"] = json.loads(record["checks"])
+                            safe = ValidationReportRecord(**record).to_public_safe().model_dump()
+                            safe["checks"] = json.dumps(safe["checks"])
+                            safe_records.append(safe)
                         buffer = io.BytesIO()
-                        frame[frame["task_id"].isin(public_ids)].to_parquet(buffer, index=False)
+                        pd.DataFrame(safe_records, columns=list(ValidationReportRecord.model_fields)).to_parquet(buffer, index=False)
                         zf.writestr("validation.parquet", buffer.getvalue())
                     else:
                         raise FileNotFoundError(
@@ -203,7 +219,9 @@ class DatasetExporter:
                     val_pub_path = run_dir / "validation_public.jsonl"
                     if val_pub_path.exists():
                         records = [json.loads(line) for line in val_pub_path.read_text(encoding="utf-8").splitlines() if line.strip()]
-                        zf.writestr("validation.jsonl", "".join(json.dumps(record) + "\n" for record in records if record["task_id"] in public_ids))
+                        zf.writestr("validation.jsonl", "".join(
+                            ValidationReportRecord(**record).to_public_safe().model_dump_json() + "\n"
+                            for record in records if record["task_id"] in public_ids))
                     else:
                         # Dynamically sanitize if public file not found
                         val_path = run_dir / "validation.jsonl"

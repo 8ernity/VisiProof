@@ -1,6 +1,6 @@
 "use client";
 
-import React, { useEffect, useState, useMemo } from "react";
+import React, { useEffect, useState, useMemo, useRef } from "react";
 import {
   Compass,
   Search,
@@ -36,6 +36,9 @@ interface ExplorerViewProps {
 }
 
 const ITEMS_PER_PAGE = 12;
+type ExplorerTask = TaskRecord & { validation_summary?: {
+  accepted: boolean; checks_passed: number; checks_total: number; rejection_codes: string[];
+} | null };
 
 function formatTaskTypeName(name: string): string {
   return name
@@ -50,7 +53,7 @@ export default function ExplorerView({
   reviewerKey,
   onUpdateReviewerKey,
 }: ExplorerViewProps) {
-  const [tasks, setTasks] = useState<TaskRecord[]>([]);
+  const [tasks, setTasks] = useState<ExplorerTask[]>([]);
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState<string | null>(null);
 
@@ -58,7 +61,9 @@ export default function ExplorerView({
   const [searchQuery, setSearchQuery] = useState("");
   const [selectedDifficulty, setSelectedDifficulty] = useState<number | "all">("all");
   const [selectedType, setSelectedType] = useState<string>("all");
-  const [acceptedOnly, setAcceptedOnly] = useState(false);
+  const [selectedStatus, setSelectedStatus] = useState<"all" | "accepted" | "rejected">("all");
+  const [reloadIndex, setReloadIndex] = useState(0);
+  const [loadedRunId, setLoadedRunId] = useState(selectedRunId);
 
   // Pagination
   const [currentPage, setCurrentPage] = useState(1);
@@ -68,6 +73,28 @@ export default function ExplorerView({
 
   // Export State
   const [isExporting, setIsExporting] = useState<string | null>(null);
+  const [exportError, setExportError] = useState<string | null>(null);
+  const [exportSuccess, setExportSuccess] = useState<string | null>(null);
+  const [pendingReviewerExport, setPendingReviewerExport] = useState<{ runId: string; format: "jsonl" | "parquet" } | null>(null);
+  const reviewerDialogRef = useRef<HTMLDialogElement>(null);
+  const reviewerExportTriggerRef = useRef<HTMLButtonElement | null>(null);
+  const reviewerExportInFlight = useRef(false);
+
+  useEffect(() => {
+    if (!pendingReviewerExport) return;
+    const dialog = reviewerDialogRef.current;
+    dialog?.showModal();
+    return () => {
+      dialog?.close();
+      reviewerExportTriggerRef.current?.focus();
+    };
+  }, [pendingReviewerExport]);
+
+  useEffect(() => {
+    setActiveTaskForReview(null);
+    setExportError(null);
+    setExportSuccess(null);
+  }, [selectedRunId]);
 
   // Load Tasks when selectedRunId changes
   useEffect(() => {
@@ -79,11 +106,13 @@ export default function ExplorerView({
     let isMounted = true;
     setLoading(true);
     setError(null);
+    setTasks([]);
 
-    fetchRunTasks(selectedRunId, 100, 0, acceptedOnly)
+    fetchRunTasks(selectedRunId, 100, 0, false)
       .then((data) => {
         if (!isMounted) return;
         setTasks(data);
+        setLoadedRunId(selectedRunId);
         setCurrentPage(1);
       })
       .catch((err: any) => {
@@ -98,18 +127,23 @@ export default function ExplorerView({
     return () => {
       isMounted = false;
     };
-  }, [selectedRunId, acceptedOnly]);
+  }, [selectedRunId, reloadIndex]);
+
+  const visibleTasks = loadedRunId === selectedRunId ? tasks : [];
+  const acceptedCount = visibleTasks.filter(task => task.validation_status === "accepted").length;
+  const rejectedCount = visibleTasks.filter(task => task.validation_status === "rejected").length;
 
   const availableTypes = useMemo(() => {
     const set = new Set<string>();
-    tasks.forEach((t) => {
+    visibleTasks.forEach((t) => {
       if (t.task_type) set.add(t.task_type);
     });
     return Array.from(set);
-  }, [tasks]);
+  }, [tasks, loadedRunId, selectedRunId]);
 
   const filteredTasks = useMemo(() => {
-    return tasks.filter((t) => {
+    return visibleTasks.filter((t) => {
+      if (selectedStatus !== "all" && t.validation_status !== selectedStatus) return false;
       if (selectedDifficulty !== "all" && t.difficulty !== selectedDifficulty) {
         return false;
       }
@@ -117,14 +151,14 @@ export default function ExplorerView({
         return false;
       }
       if (searchQuery.trim()) {
-        const query = searchQuery.toLowerCase();
+        const query = searchQuery.trim().toLowerCase();
         const matchesQ = t.question?.toLowerCase().includes(query);
         const matchesId = t.task_id?.toLowerCase().includes(query);
         if (!matchesQ && !matchesId) return false;
       }
       return true;
     });
-  }, [tasks, selectedDifficulty, selectedType, searchQuery]);
+  }, [tasks, loadedRunId, selectedRunId, selectedStatus, selectedDifficulty, selectedType, searchQuery]);
 
   const totalPages = Math.max(1, Math.ceil(filteredTasks.length / ITEMS_PER_PAGE));
   const paginatedTasks = useMemo(() => {
@@ -134,18 +168,52 @@ export default function ExplorerView({
 
   const handleExport = async (format: "jsonl" | "parquet" | "zip") => {
     if (!selectedRunId) return;
+    setExportError(null);
+    setExportSuccess(null);
     setIsExporting(format);
     try {
-      if (format === "zip") {
-        await downloadDatasetExport(selectedRunId, Boolean(reviewerKey), "jsonl", reviewerKey);
-      } else {
-        await downloadDatasetExport(selectedRunId, Boolean(reviewerKey), format, reviewerKey);
-      }
+      await downloadDatasetExport(selectedRunId, false, format === "zip" ? "jsonl" : format);
+      setExportSuccess(`Public ${format === "parquet" ? "Parquet" : "JSONL"} download prepared for ${selectedRunId}. Accepted tasks only.`);
     } catch (err: any) {
-      alert(`Export failed: ${err.message || "Unknown error"}`);
+      setExportError(`Export failed: ${err.message || "Unknown error"}`);
     } finally {
       setIsExporting(null);
     }
+  };
+
+  const handleReviewerExport = (format: "jsonl" | "parquet", trigger: HTMLButtonElement) => {
+    if (!selectedRunId || !reviewerKey || isExporting !== null) return;
+    setExportError(null);
+    setExportSuccess(null);
+    reviewerExportTriggerRef.current = trigger;
+    setPendingReviewerExport({ runId: selectedRunId, format });
+  };
+
+  const confirmReviewerExport = async () => {
+    if (!pendingReviewerExport || !reviewerKey || reviewerExportInFlight.current) return;
+    const { runId, format } = pendingReviewerExport;
+    setExportError(null);
+    reviewerExportInFlight.current = true;
+    setPendingReviewerExport(null);
+    setIsExporting(`reviewer_${format}`);
+    try {
+      await downloadDatasetExport(runId, true, format, reviewerKey);
+      setExportSuccess(`Private reviewer ${format === "jsonl" ? "JSONL" : "Parquet"} download prepared for ${runId}. Keep it restricted.`);
+    } catch (err: any) {
+      setExportError(`Reviewer export failed: ${err.message || "Unknown error"}`);
+    } finally {
+      reviewerExportInFlight.current = false;
+      setIsExporting(null);
+    }
+  };
+
+  const inspectTask = (task: ExplorerTask) => {
+    if (!selectedRunId || task.run_id !== selectedRunId) return;
+    setActiveTaskForReview(task);
+  };
+
+  const clearFilters = () => {
+    setSearchQuery(""); setSelectedDifficulty("all"); setSelectedType("all"); setSelectedStatus("all"); setCurrentPage(1);
   };
 
   const getDifficultyBadge = (lvl: number) => {
@@ -208,6 +276,7 @@ export default function ExplorerView({
                 <Search className="w-4 h-4 text-zinc-400 absolute left-3.5 pointer-events-none" />
                 <input
                   type="text"
+                  aria-label="Search tasks"
                   placeholder="Search question text or task ID..."
                   value={searchQuery}
                   onChange={(e) => {
@@ -221,6 +290,8 @@ export default function ExplorerView({
               {/* Horizontal Difficulty Filter Pills */}
               <div className="md:col-span-4 flex items-center bg-[#EAEAF2] dark:bg-[#242432] rounded-md p-1 gap-1">
                 <button
+                  aria-label="All difficulty levels"
+                  aria-pressed={selectedDifficulty === "all"}
                   onClick={() => {
                     setSelectedDifficulty("all");
                     setCurrentPage(1);
@@ -236,6 +307,8 @@ export default function ExplorerView({
                 {[1, 2, 3, 4, 5].map((lvl) => (
                   <button
                     key={lvl}
+                    aria-label={`Difficulty level ${lvl}`}
+                    aria-pressed={selectedDifficulty === lvl}
                     onClick={() => {
                       setSelectedDifficulty(lvl);
                       setCurrentPage(1);
@@ -254,6 +327,7 @@ export default function ExplorerView({
               {/* Task Type Filter Dropdown */}
               <div className="md:col-span-3">
                 <select
+                  aria-label="Question category"
                   value={selectedType}
                   onChange={(e) => {
                     setSelectedType(e.target.value);
@@ -272,17 +346,27 @@ export default function ExplorerView({
             </div>
 
             {/* Quick Status Sub-Strip */}
-            <div className="flex items-center justify-between text-xs text-[#6E6E7A] dark:text-[#A1A1B3] px-1 pt-1">
+            <div className="flex flex-wrap items-center justify-between gap-2 text-xs text-[#6E6E7A] dark:text-[#A1A1B3] px-1 pt-1">
               <span>
-                Showing <strong className="text-[#16161A] dark:text-[#F4F4F8]">{filteredTasks.length}</strong> of {tasks.length} tasks
+                Showing <strong className="text-[#16161A] dark:text-[#F4F4F8]">{filteredTasks.length}</strong> of {visibleTasks.length} tasks
               </span>
               <span className="font-mono text-[11px]">Run #{selectedRunId.slice(-8)}</span>
+            </div>
+            <div className="flex flex-wrap items-center gap-2" aria-label="Validation status filters">
+              {(["all", "accepted", "rejected"] as const).map(status => (
+                <button key={status} type="button" aria-pressed={selectedStatus === status}
+                  onClick={() => { setSelectedStatus(status); setCurrentPage(1); }}
+                  className={`btn-pill-light text-xs ${selectedStatus === status ? "font-bold ring-1 ring-zinc-400" : ""}`}>
+                  {status === "all" ? "All tasks" : status === "accepted" ? "Accepted" : "Rejected"} ({status === "all" ? visibleTasks.length : status === "accepted" ? acceptedCount : rejectedCount})
+                </button>
+              ))}
+              <button type="button" onClick={clearFilters} className="btn-pill-light text-xs">Clear filters</button>
             </div>
           </div>
 
           {/* Loading Indicator */}
-          {loading && (
-            <div className="bento-card p-12 text-center space-y-3">
+          {!error && (loading || loadedRunId !== selectedRunId) && (
+            <div role="status" className="bento-card p-12 text-center space-y-3">
               <div className="w-7 h-7 border-2 border-zinc-200 border-t-[#7C69EF] dark:border-t-[#9182FF] rounded-full animate-spin mx-auto" />
               <p className="text-xs font-medium text-[#6E6E7A] dark:text-[#A1A1B3]">Loading challenge tasks...</p>
             </div>
@@ -290,7 +374,7 @@ export default function ExplorerView({
 
           {/* Error State with Retry Button */}
           {error && !loading && (
-            <div className="bento-card p-6 bg-rose-50/80 dark:bg-rose-950/40 border-rose-200 dark:border-rose-700/30 text-rose-900 dark:text-rose-200 flex items-center justify-between">
+            <div role="alert" className="bento-card p-6 bg-rose-50/80 dark:bg-rose-950/40 border-rose-200 dark:border-rose-700/30 text-rose-900 dark:text-rose-200 flex flex-wrap gap-3 items-center justify-between">
               <div className="flex items-center gap-3">
                 <AlertCircle className="w-5 h-5 text-rose-600 dark:text-rose-400 shrink-0" />
                 <div>
@@ -299,17 +383,17 @@ export default function ExplorerView({
                 </div>
               </div>
               <button
-                onClick={() => {
-                  setLoading(true);
-                  fetchRunTasks(selectedRunId, 100, 0, acceptedOnly)
-                    .then((data) => setTasks(data))
-                    .catch((e) => setError(e.message))
-                    .finally(() => setLoading(false));
-                }}
+                onClick={() => setReloadIndex(index => index + 1)}
                 className="btn-pill-light text-rose-800 dark:text-rose-200"
               >
                 Retry Fetch
               </button>
+            </div>
+          )}
+          {!loading && !error && loadedRunId === selectedRunId && filteredTasks.length === 0 && (
+            <div role="status" className="bento-card p-8 text-center space-y-3">
+              <p className="text-sm">{visibleTasks.length === 0 ? "No tasks in this run yet." : "No tasks match these filters."}</p>
+              {visibleTasks.length > 0 && <button type="button" onClick={clearFilters} className="btn-pill-light">Reset filters</button>}
             </div>
           )}
 
@@ -323,7 +407,11 @@ export default function ExplorerView({
                 return (
                   <div
                     key={t.task_id}
-                    onClick={() => setActiveTaskForReview(t)}
+                    role="button"
+                    tabIndex={0}
+                    aria-label={`Inspect ${t.validation_status} task ${t.task_id}`}
+                    onClick={() => inspectTask(t)}
+                    onKeyDown={event => { if (event.key === "Enter" || event.key === " ") { event.preventDefault(); inspectTask(t); } }}
                     className="bento-card p-3.5 space-y-3 hover-lift cursor-pointer flex flex-col justify-between group"
                   >
                     {/* Top: Image Frame with Illuminated Specimen Slide in Dark Mode */}
@@ -369,6 +457,15 @@ export default function ExplorerView({
                       </div>
 
                       {/* Clean 2-Line Question Text */}
+                      <div className="space-y-1 text-[11px]">
+                        <span className={t.validation_status === "accepted" ? "font-semibold text-emerald-700 dark:text-emerald-300" : "font-semibold text-rose-700 dark:text-rose-300"}>
+                          {t.validation_status === "accepted" ? "Accepted" : "Rejected"}
+                        </span>
+                        {t.validation_summary ? <p className="text-[#6E6E7A] dark:text-[#A1A1B3]">
+                          Validation: {t.validation_summary.checks_passed}/{t.validation_summary.checks_total} checks passed.
+                          {t.validation_summary.rejection_codes.length > 0 && ` Failed checks: ${t.validation_summary.rejection_codes.join(", ")}.`}
+                        </p> : <p className="text-[#6E6E7A] dark:text-[#A1A1B3]">Validation summary unavailable.</p>}
+                      </div>
                       <p className="font-sans text-[13px] leading-[1.55] font-normal text-[#16161A] dark:text-[#F4F4F8] line-clamp-2">
                         {t.question}
                       </p>
@@ -376,7 +473,7 @@ export default function ExplorerView({
                       {/* Task ID Footer (Zero Oracle Answer Leakage) */}
                       <div className="pt-2 border-t border-black/[0.04] dark:border-white/[0.06] flex items-center justify-between text-[10px] text-[#6E6E7A] dark:text-[#A1A1B3] font-mono">
                         <span className="truncate max-w-[150px]">#{t.task_id}</span>
-                        <span className="text-[#7C69EF] dark:text-[#9182FF] group-hover:underline font-sans font-semibold">Inspect &rarr;</span>
+                        <span className="text-[#7C69EF] dark:text-[#9182FF] group-hover:underline font-sans font-semibold">{t.validation_status === "rejected" ? "Inspect rejection" : "Inspect"} &rarr;</span>
                       </div>
                     </div>
                   </div>
@@ -443,11 +540,14 @@ export default function ExplorerView({
               <h3 className="text-sm font-bold text-[#16161A] dark:text-[#F4F4F8]">Exports &amp; Filters</h3>
               <p className="text-[11px] text-[#6E6E7A] dark:text-[#A1A1B3]">Download dataset artifacts &amp; toggle verification</p>
             </div>
+            {exportError && <p role="alert" className="text-xs text-rose-700 dark:text-rose-300 break-words">{exportError}</p>}
+            {isExporting && <p role="status" className="text-xs">Preparing {isExporting.startsWith("reviewer_") ? "private reviewer" : "public"} download...</p>}
+            {exportSuccess && <p role="status" className="text-xs text-emerald-700 dark:text-emerald-300 break-words">{exportSuccess}</p>}
 
             <div className="space-y-2.5">
               <button
                 type="button"
-                disabled={isExporting !== null || tasks.length === 0}
+                disabled={isExporting !== null || acceptedCount === 0}
                 onClick={() => handleExport("jsonl")}
                 className="w-full bento-inner p-3.5 flex items-center justify-between text-left hover-lift cursor-pointer disabled:opacity-40 group"
               >
@@ -465,7 +565,7 @@ export default function ExplorerView({
 
               <button
                 type="button"
-                disabled={isExporting !== null || tasks.length === 0}
+                disabled={isExporting !== null || acceptedCount === 0}
                 onClick={() => handleExport("parquet")}
                 className="w-full bento-inner p-3.5 flex items-center justify-between text-left hover-lift cursor-pointer disabled:opacity-40 group"
               >
@@ -483,7 +583,7 @@ export default function ExplorerView({
 
               <button
                 type="button"
-                disabled={isExporting !== null || tasks.length === 0}
+                disabled={isExporting !== null || acceptedCount === 0}
                 onClick={() => handleExport("zip")}
                 className="w-full bento-inner p-3.5 flex items-center justify-between text-left hover-lift cursor-pointer disabled:opacity-40 group"
               >
@@ -500,28 +600,66 @@ export default function ExplorerView({
               </button>
             </div>
 
-            {/* Accepted Tasks Only Toggle */}
-            <div className="bento-inner p-3.5 flex items-center justify-between">
-              <div>
-                <span className="text-xs font-bold text-[#16161A] dark:text-[#F4F4F8] block">Accepted Only</span>
-                <span className="text-[10px] text-[#6E6E7A] dark:text-[#A1A1B3]">Exclude rejected</span>
+            <div className="bento-inner p-3.5 space-y-3 border-amber-200 dark:border-amber-700/40">
+              <div className="flex items-center gap-2">
+                <ShieldAlert className="w-4 h-4 text-amber-600 dark:text-amber-400 shrink-0" />
+                <h4 className="text-xs font-bold text-[#16161A] dark:text-[#F4F4F8]">Private reviewer exports</h4>
               </div>
-              <label className="relative inline-flex items-center cursor-pointer">
-                <input
-                  type="checkbox"
-                  checked={acceptedOnly}
-                  onChange={(e) => setAcceptedOnly(e.target.checked)}
-                  className="sr-only peer"
-                />
-                <div className="w-9 h-5 bg-zinc-200 dark:bg-zinc-700 peer-focus:outline-none rounded-full peer peer-checked:after:translate-x-full peer-checked:after:border-white after:content-[''] after:absolute after:top-[2px] after:left-[2px] after:bg-white after:border-zinc-300 after:border after:rounded-full after:h-4 after:w-4 after:transition-all peer-checked:bg-[#16161A] dark:peer-checked:bg-[#9182FF]"></div>
-              </label>
+              <p className="text-[11px] text-[#6E6E7A] dark:text-[#A1A1B3]">
+                Contains answer keys, masks, annotations, and rejected tasks. Requires a valid reviewer key and confirmation.
+              </p>
+              <div className="flex flex-wrap gap-2">
+                {(["jsonl", "parquet"] as const).map((format) => (
+                  <button
+                    key={format}
+                    type="button"
+                    disabled={!reviewerKey || isExporting !== null || visibleTasks.length === 0}
+                    onClick={(event) => handleReviewerExport(format, event.currentTarget)}
+                    className="btn-pill-light text-[11px] py-2 disabled:opacity-40"
+                  >
+                    Reviewer {format === "jsonl" ? "JSONL" : "Parquet"}
+                  </button>
+                ))}
+              </div>
             </div>
+
+            <p className="text-[11px] text-[#6E6E7A] dark:text-[#A1A1B3]">
+              Public downloads contain accepted tasks only. Filters affect this view; exports cover the selected run.
+              {acceptedCount === 0 && " No accepted tasks are available for public download."}
+            </p>
           </div>
         </div>
       </div>
 
+      {pendingReviewerExport && (
+        <dialog
+          ref={reviewerDialogRef}
+          role="alertdialog"
+          aria-modal="true"
+          aria-labelledby="reviewer-export-title"
+          aria-describedby="reviewer-export-description"
+          onCancel={() => setPendingReviewerExport(null)}
+          className="m-auto w-[calc(100%-2rem)] max-w-lg max-h-[calc(100dvh-2rem)] overflow-y-auto rounded-xl border border-amber-200 bg-white p-5 text-[#16161A] shadow-xl backdrop:bg-black/50 dark:border-amber-700/40 dark:bg-[#1C1C26] dark:text-[#F4F4F8]"
+        >
+          <h3 id="reviewer-export-title" className="text-base font-bold">Confirm private reviewer export</h3>
+          <p id="reviewer-export-description" className="mt-3 text-sm leading-relaxed">
+            This privileged dataset contains answer keys, private masks, annotations, and rejected tasks. Keep this export restricted.
+          </p>
+          <dl className="my-4 space-y-2 text-sm">
+            <div><dt className="font-semibold">Run</dt><dd className="break-all font-mono text-xs">{pendingReviewerExport.runId}</dd></div>
+            <div><dt className="font-semibold">Format</dt><dd>{pendingReviewerExport.format === "jsonl" ? "JSONL" : "Parquet"}</dd></div>
+          </dl>
+          <div className="flex flex-wrap justify-end gap-2">
+            <button type="button" autoFocus onClick={() => setPendingReviewerExport(null)} className="btn-pill-light">Cancel</button>
+            <button type="button" disabled={!reviewerKey} onClick={confirmReviewerExport} className="btn-pill-dark disabled:opacity-40">
+              Download reviewer {pendingReviewerExport.format === "jsonl" ? "JSONL" : "Parquet"}
+            </button>
+          </div>
+        </dialog>
+      )}
+
       <ReviewerDrawer
-        isOpen={Boolean(activeTaskForReview)}
+        isOpen={Boolean(activeTaskForReview && activeTaskForReview.run_id === selectedRunId)}
         onClose={() => setActiveTaskForReview(null)}
         runId={selectedRunId}
         task={activeTaskForReview}

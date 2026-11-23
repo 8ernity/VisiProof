@@ -89,12 +89,12 @@ export default function Navbar({
 
   return (
     <>
-      <header className="h-14 px-4 sm:px-6 flex items-center justify-between gap-4 border-b border-black/[0.04] dark:border-white/[0.06] bg-white/70 dark:bg-[#14141C]/70 backdrop-blur-md rounded-t-2xl select-none shrink-0">
+      <header data-testid="workspace-header" className="min-h-14 px-3 sm:px-6 py-2 sm:py-0 sm:h-14 flex flex-col sm:flex-row items-stretch sm:items-center justify-between gap-2 sm:gap-4 border-b border-black/[0.04] dark:border-white/[0.06] bg-white/70 dark:bg-[#14141C]/70 backdrop-blur-md rounded-t-2xl select-none shrink-0">
         {/* Left: Mobile hamburger & Clean page title */}
-        <div className="flex items-center gap-3 min-w-0">
+        <div className="flex flex-1 items-center gap-3 min-w-0">
           <button
             onClick={onOpenMobileSidebar}
-            className="lg:hidden p-2 rounded-md bg-[#F4F4F9] dark:bg-[#1C1C26] text-zinc-600 dark:text-zinc-300 hover:text-black dark:hover:text-white transition"
+            className="lg:hidden w-11 h-11 shrink-0 sm:w-9 sm:h-9 rounded-md bg-[#F4F4F9] dark:bg-[#1C1C26] text-zinc-600 dark:text-zinc-300 hover:text-black dark:hover:text-white transition flex items-center justify-center"
             aria-label="Open navigation menu"
           >
             <Menu className="w-4 h-4" />
@@ -119,21 +119,22 @@ export default function Navbar({
         </div>
 
         {/* Right: Sharp Run Selector dropdown + Refresh button + Theme Toggle + Reviewer Key pill */}
-        <div className="flex items-center gap-2 sm:gap-2.5 shrink-0">
+        <div className="flex items-center gap-2 sm:gap-2.5 min-w-0 sm:shrink-0">
           {/* Clean Sharp Run Selector Dropdown */}
-          <div className="relative flex items-center">
+          <div className="relative flex flex-1 min-w-0 sm:flex-none items-center">
             {runs.length === 0 ? (
-              <div className="h-9 px-3.5 rounded-md bg-[#F4F4F9] dark:bg-[#1C1C26] text-zinc-500 text-xs font-medium flex items-center gap-2 border border-black/[0.04] dark:border-white/[0.06]">
+              <div className="h-11 sm:h-9 px-3.5 rounded-md bg-[#F4F4F9] dark:bg-[#1C1C26] text-zinc-500 text-xs font-medium flex items-center gap-2 border border-black/[0.04] dark:border-white/[0.06]">
                 <Database className="w-3.5 h-3.5 text-zinc-400" />
                 <span className="hidden sm:inline">No runs yet</span>
               </div>
             ) : (
-              <div className="relative inline-flex items-center">
+              <div className="relative inline-flex items-center w-full min-w-0">
                 <select
                   value={selectedRunId || ""}
                   onChange={(e) => onSelectRunId(e.target.value)}
-                  className="h-9 pl-8 pr-7 rounded-md bg-[#F4F4F9] dark:bg-[#1C1C26] hover:bg-[#EEEEF5] dark:hover:bg-[#242434] border border-black/[0.04] dark:border-white/[0.08] text-xs font-semibold text-[#16161A] dark:text-[#F4F4F8] focus:outline-none focus:ring-2 focus:ring-[#7C69EF]/20 transition appearance-none cursor-pointer max-w-[190px] sm:max-w-[260px] truncate"
+                  className="h-11 sm:h-9 w-full min-w-0 pl-8 pr-7 rounded-md bg-[#F4F4F9] dark:bg-[#1C1C26] hover:bg-[#EEEEF5] dark:hover:bg-[#242434] border border-black/[0.04] dark:border-white/[0.08] text-xs font-semibold text-[#16161A] dark:text-[#F4F4F8] focus:outline-none focus:ring-2 focus:ring-[#7C69EF]/20 transition appearance-none cursor-pointer sm:max-w-[260px] truncate"
                   title="Select active benchmark run"
+                  aria-label="Select active benchmark run"
                 >
                   {runs.map((r) => (
                     <option
@@ -155,7 +156,7 @@ export default function Navbar({
           <button
             onClick={() => onRefreshRuns()}
             disabled={isRefreshingRuns}
-            className="w-9 h-9 rounded-md bg-[#F4F4F9] dark:bg-[#1C1C26] hover:bg-[#EEEEF5] dark:hover:bg-[#242434] border border-black/[0.04] dark:border-white/[0.08] flex items-center justify-center text-zinc-600 dark:text-zinc-300 hover:text-black dark:hover:text-white transition disabled:opacity-40 cursor-pointer"
+            className="w-11 h-11 sm:w-9 sm:h-9 shrink-0 rounded-md bg-[#F4F4F9] dark:bg-[#1C1C26] hover:bg-[#EEEEF5] dark:hover:bg-[#242434] border border-black/[0.04] dark:border-white/[0.08] flex items-center justify-center text-zinc-600 dark:text-zinc-300 hover:text-black dark:hover:text-white transition disabled:opacity-40 cursor-pointer"
             title="Refresh runs from backend"
             aria-label="Refresh runs"
           >
@@ -166,7 +167,7 @@ export default function Navbar({
           {onToggleTheme && (
             <button
               onClick={(e) => onToggleTheme(e)}
-              className="w-9 h-9 rounded-md bg-[#F4F4F9] dark:bg-[#1C1C26] hover:bg-[#EEEEF5] dark:hover:bg-[#242434] border border-black/[0.04] dark:border-white/[0.08] flex items-center justify-center text-zinc-600 dark:text-zinc-300 hover:text-black dark:hover:text-white transition cursor-pointer"
+              className="w-11 h-11 sm:w-9 sm:h-9 shrink-0 rounded-md bg-[#F4F4F9] dark:bg-[#1C1C26] hover:bg-[#EEEEF5] dark:hover:bg-[#242434] border border-black/[0.04] dark:border-white/[0.08] flex items-center justify-center text-zinc-600 dark:text-zinc-300 hover:text-black dark:hover:text-white transition cursor-pointer"
               title={`Switch to ${theme === "dark" ? "Light" : "Dark"} mode`}
               aria-label="Toggle dark mode"
             >
@@ -181,26 +182,27 @@ export default function Navbar({
           {/* Reviewer Key Button Badge */}
           <button
             onClick={handleOpenKeyModal}
-            className={`h-9 px-3 rounded-md text-xs font-semibold flex items-center gap-2 transition cursor-pointer border ${
+            className={`w-11 h-11 sm:w-auto sm:h-9 sm:px-3 shrink-0 rounded-md text-xs font-semibold flex items-center justify-center gap-2 transition cursor-pointer border ${
               reviewerKey
                 ? "bg-[#ECFDF5] dark:bg-emerald-950/40 text-[#065F46] dark:text-emerald-300 border-[#A7F3D0] dark:border-emerald-600/30 hover:bg-[#D1FAE5]"
                 : "bg-[#F4F4F9] dark:bg-[#1C1C26] text-zinc-600 dark:text-zinc-300 border-black/[0.04] dark:border-white/[0.08] hover:bg-[#EEEEF5] dark:hover:bg-[#242434]"
             }`}
             title="Configure human reviewer key for ground truth answer inspection"
+            aria-label="Configure reviewer key"
           >
             {reviewerKey ? (
               <>
                 <ShieldCheck className="w-3.5 h-3.5 text-emerald-600 dark:text-emerald-400" />
                 <span className="hidden sm:inline">Reviewer Key</span>
-                <span className="text-[10px] font-mono font-bold text-emerald-700 dark:text-emerald-300 bg-emerald-100/80 dark:bg-emerald-900/40 px-1.5 py-0.5 rounded-md">
-                  ACTIVE
+                <span className="hidden sm:inline text-[10px] font-mono font-bold text-emerald-700 dark:text-emerald-300 bg-emerald-100/80 dark:bg-emerald-900/40 px-1.5 py-0.5 rounded-md">
+                  SET
                 </span>
               </>
             ) : (
               <>
                 <ShieldAlert className="w-3.5 h-3.5 text-zinc-400" />
                 <span className="hidden sm:inline">Reviewer Key</span>
-                <span className="text-[10px] font-mono text-zinc-500 bg-zinc-200/60 dark:bg-zinc-800 px-1.5 py-0.5 rounded-md">
+                <span className="hidden sm:inline text-[10px] font-mono text-zinc-500 bg-zinc-200/60 dark:bg-zinc-800 px-1.5 py-0.5 rounded-md">
                   LOCKED
                 </span>
               </>
@@ -249,7 +251,7 @@ export default function Navbar({
                   autoFocus
                 />
                 <p className="text-[11px] text-[#6E6E7A] dark:text-[#A1A1B3] leading-relaxed">
-                  Default local development key is configured in your backend <code className="font-mono text-[10px] bg-zinc-100 dark:bg-white/10 px-1 py-0.5 rounded">.env</code> (default: <code className="font-mono text-[10px] bg-zinc-100 dark:bg-white/10 px-1 py-0.5 rounded">visiproof-secret-review-key-2025</code>).
+                  Use the reviewer key configured for your backend session. There is no default key. Access is verified by the server when a protected operation is requested.
                 </p>
               </div>
 

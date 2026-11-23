@@ -18,6 +18,9 @@ from .schemas import (
     RunManifest,
     TaskRecord,
     ValidationReportRecord,
+    evaluation_mode,
+    public_task_set_sha256,
+    public_validation_code,
 )
 
 DEFAULT_DB_PATH = Path("data/benchmark.db")
@@ -59,6 +62,10 @@ class BenchmarkStorage:
                 created_at TEXT NOT NULL
             );
             """)
+
+            run_columns = {row["name"] for row in cursor.execute("PRAGMA table_info(runs)")}
+            if "dataset_metadata_json" not in run_columns:
+                cursor.execute("ALTER TABLE runs ADD COLUMN dataset_metadata_json TEXT NOT NULL DEFAULT '{}'")
 
             cursor.execute("""
             CREATE TABLE IF NOT EXISTS tasks (
@@ -154,6 +161,24 @@ class BenchmarkStorage:
                 FOREIGN KEY (task_id) REFERENCES tasks(task_id)
             );
             """)
+            # Add columns without rewriting tables or guessing that old results were live.
+            for table in ("evaluations", "predictions"):
+                columns = {row["name"] for row in cursor.execute(f"PRAGMA table_info({table})")}
+                additions = {
+                    "is_mock": "INTEGER",
+                    "provider_id": "TEXT NOT NULL DEFAULT 'unknown'",
+                    "provenance_json": "TEXT NOT NULL DEFAULT '{}'",
+                }
+                if table == "predictions":
+                    additions["error_category"] = "TEXT"
+                for name, definition in additions.items():
+                    if name not in columns:
+                        cursor.execute(f"ALTER TABLE {table} ADD COLUMN {name} {definition}")
+                # This exact ID was the built-in simulator before provenance existed.
+                cursor.execute(f"""UPDATE {table} SET is_mock = 1, provider_id = 'mock',
+                    provenance_json = ? WHERE model_id = 'mock_vision_v1'
+                    AND is_mock IS NULL AND provider_id = 'unknown' AND provenance_json = '{{}}'""",
+                    (json.dumps({"source": "legacy_mock_id_backfill"}),))
             conn.commit()
 
     def get_run_dir(self, run_id: str) -> Path:
@@ -171,13 +196,14 @@ class BenchmarkStorage:
         status: str = "completed",
     ) -> None:
         """Save run metadata, tasks, answer keys, and validation reports."""
+        manifest.dataset_sha256 = public_task_set_sha256(tasks)
         with self._get_connection() as conn:
             cursor = conn.cursor()
             cursor.execute("""
             INSERT OR REPLACE INTO runs (
                 run_id, status, pipeline_version, family, config_json,
-                total_generated, total_accepted, total_rejected, artifacts_json, created_at
-            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?);
+                total_generated, total_accepted, total_rejected, artifacts_json, created_at, dataset_metadata_json
+            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?);
             """, (
                 manifest.run_id,
                 status,
@@ -189,6 +215,9 @@ class BenchmarkStorage:
                 manifest.total_rejected,
                 json.dumps(manifest.artifacts),
                 manifest.created_at,
+                json.dumps({"dataset_version": manifest.dataset_version, "dataset_sha256": manifest.dataset_sha256,
+                            "dataset_hash_scope": manifest.dataset_hash_scope,
+                            "generator_sources": manifest.generator_sources}),
             ))
 
             for t in tasks:
@@ -240,6 +269,7 @@ class BenchmarkStorage:
             row = cursor.fetchone()
             if not row:
                 return None
+            distributions = self._difficulty_distributions(cursor, run_id)
             return {
                 "run_id": row["run_id"],
                 "status": row["status"],
@@ -251,6 +281,10 @@ class BenchmarkStorage:
                 "total_rejected": row["total_rejected"],
                 "artifacts": json.loads(row["artifacts_json"]),
                 "created_at": row["created_at"],
+                **json.loads(row["dataset_metadata_json"]),
+                "difficulty_distribution": distributions.get(run_id, {
+                    str(level): {"generated": 0, "accepted": 0, "rejected": 0} for level in range(1, 6)
+                }),
             }
 
     def list_runs(self) -> List[Dict[str, Any]]:
@@ -259,6 +293,7 @@ class BenchmarkStorage:
             cursor = conn.cursor()
             cursor.execute("SELECT * FROM runs ORDER BY created_at DESC;")
             rows = cursor.fetchall()
+            distributions = self._difficulty_distributions(cursor)
             return [
                 {
                     "run_id": r["run_id"],
@@ -271,9 +306,35 @@ class BenchmarkStorage:
                     "total_rejected": r["total_rejected"],
                     "artifacts": json.loads(r["artifacts_json"]),
                     "created_at": r["created_at"],
+                    **json.loads(r["dataset_metadata_json"]),
+                    "difficulty_distribution": distributions.get(r["run_id"], {
+                        str(level): {"generated": 0, "accepted": 0, "rejected": 0} for level in range(1, 6)
+                    }),
                 }
                 for r in rows
             ]
+
+    @staticmethod
+    def _difficulty_distributions(cursor: sqlite3.Cursor, run_id: Optional[str] = None) -> Dict[str, Any]:
+        """Count persisted tasks once, including rejected tasks separately from accepted tasks."""
+        query = """SELECT run_id, difficulty, COUNT(*) AS generated,
+                   SUM(CASE WHEN validation_status = 'accepted' THEN 1 ELSE 0 END) AS accepted,
+                   SUM(CASE WHEN validation_status = 'rejected' THEN 1 ELSE 0 END) AS rejected
+                   FROM tasks"""
+        parameters = ()
+        if run_id is not None:
+            query += " WHERE run_id = ?"
+            parameters = (run_id,)
+        cursor.execute(query + " GROUP BY run_id, difficulty", parameters)
+        distributions: Dict[str, Any] = {}
+        for row in cursor.fetchall():
+            distribution = distributions.setdefault(row["run_id"], {
+                str(level): {"generated": 0, "accepted": 0, "rejected": 0} for level in range(1, 6)
+            })
+            distribution[str(row["difficulty"])] = {
+                "generated": row["generated"], "accepted": row["accepted"], "rejected": row["rejected"]
+            }
+        return distributions
 
     def get_tasks(
         self,
@@ -289,7 +350,8 @@ class BenchmarkStorage:
         """
         with self._get_connection() as conn:
             cursor = conn.cursor()
-            query = "SELECT * FROM tasks WHERE run_id = ?"
+            query = """SELECT tasks.*, validations.accepted, validations.checks_json, validations.rejection_codes_json
+                       FROM tasks LEFT JOIN validations ON tasks.task_id = validations.task_id WHERE tasks.run_id = ?"""
             params: List[Any] = [run_id]
             if accepted_only:
                 query += " AND validation_status = 'accepted'"
@@ -315,6 +377,13 @@ class BenchmarkStorage:
                     "options": json.loads(r["options_json"]) if "options_json" in r.keys() and r["options_json"] else None,
                     "evidence_refs": json.loads(r["evidence_refs_json"]),
                     "validation_status": r["validation_status"],
+                    "validation_summary": {
+                        "accepted": bool(r["accepted"]),
+                        "checks_passed": sum(bool(check.get("passed")) for check in json.loads(r["checks_json"])),
+                        "checks_total": len(json.loads(r["checks_json"])),
+                        "rejection_codes": sorted({public_validation_code(code)
+                                                   for code in json.loads(r["rejection_codes_json"])}),
+                    } if r["accepted"] is not None else None,
                 }
                 for r in rows
             ]
@@ -483,27 +552,30 @@ class BenchmarkStorage:
                 evaluation_id, run_id, model_id, status,
                 total_tasks, evaluated_tasks, successful_requests, failed_requests,
                 correct_count, accuracy, difficulty_breakdown_json, task_type_breakdown_json,
-                created_at
-            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?);
+                created_at, is_mock, provider_id, provenance_json
+            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?);
             """, (
                 summary.evaluation_id, summary.run_id, summary.model_id, status,
                 summary.total_tasks, summary.evaluated_tasks, summary.successful_requests,
                 summary.failed_requests, summary.correct_count, summary.accuracy,
                 json.dumps(summary.difficulty_breakdown), json.dumps(summary.task_type_breakdown),
                 summary.created_at,
+                summary.is_mock, summary.provider_id, json.dumps(summary.provenance),
             ))
 
             for p in predictions:
                 cursor.execute("""
                 INSERT INTO predictions (
                     evaluation_id, task_id, model_id, response_text, parsed_answer,
-                    status, latency_ms, tokens, scoring_rule_version, correct, error_message
-                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?);
+                    status, latency_ms, tokens, scoring_rule_version, correct, error_message,
+                    error_category, is_mock, provider_id, provenance_json
+                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?);
                 """, (
                     p.evaluation_id, p.task_id, p.model_id, p.response_text,
                     p.parsed_answer, p.status, p.latency_ms, p.tokens,
                     p.scoring_rule_version, 1 if p.correct is True else (0 if p.correct is False else None),
                     p.error_message,
+                    p.error_category, p.is_mock, p.provider_id, json.dumps(p.provenance),
                 ))
 
             conn.commit()
@@ -530,26 +602,40 @@ class BenchmarkStorage:
                     "tokens": pr["tokens"],
                     "correct": bool(pr["correct"]) if pr["correct"] is not None else None,
                     "error_message": pr["error_message"],
+                    "error_category": pr["error_category"],
+                    "is_mock": bool(pr["is_mock"]) if pr["is_mock"] is not None else None,
+                    "provider_id": pr["provider_id"],
+                    "provenance": json.loads(pr["provenance_json"]),
+                    "scoring_rule_version": pr["scoring_rule_version"],
                 }
                 for pr in pred_rows
             ]
 
-            return {
-                "evaluation_id": row["evaluation_id"],
-                "run_id": row["run_id"],
-                "model_id": row["model_id"],
-                "status": row["status"],
-                "total_tasks": row["total_tasks"],
-                "evaluated_tasks": row["evaluated_tasks"],
-                "successful_requests": row["successful_requests"],
-                "failed_requests": row["failed_requests"],
-                "correct_count": row["correct_count"],
-                "accuracy": row["accuracy"],
-                "difficulty_breakdown": json.loads(row["difficulty_breakdown_json"]),
-                "task_type_breakdown": json.loads(row["task_type_breakdown_json"]),
-                "created_at": row["created_at"],
-                "predictions": predictions,
-            }
+            return {**self._evaluation_metadata(row), "predictions": predictions}
+
+    @staticmethod
+    def _evaluation_metadata(row: sqlite3.Row) -> Dict[str, Any]:
+        is_mock = bool(row["is_mock"]) if row["is_mock"] is not None else None
+        return {
+            "evaluation_id": row["evaluation_id"],
+            "run_id": row["run_id"],
+            "model_id": row["model_id"],
+            "status": row["status"],
+            "total_tasks": row["total_tasks"],
+            "evaluated_tasks": row["evaluated_tasks"],
+            "successful_requests": row["successful_requests"],
+            "failed_requests": row["failed_requests"],
+            "correct_count": row["correct_count"],
+            "incorrect_count": max(0, row["successful_requests"] - row["correct_count"]),
+            "accuracy": row["accuracy"],
+            "difficulty_breakdown": json.loads(row["difficulty_breakdown_json"]),
+            "task_type_breakdown": json.loads(row["task_type_breakdown_json"]),
+            "created_at": row["created_at"],
+            "is_mock": is_mock,
+            "provider_id": row["provider_id"],
+            "provenance": json.loads(row["provenance_json"]),
+            "evaluation_mode": evaluation_mode(is_mock, row["provider_id"], row["successful_requests"]),
+        }
 
     def list_evaluations_for_run(self, run_id: str) -> List[Dict[str, Any]]:
         """List all evaluations conducted for a specific benchmark run."""
@@ -557,21 +643,4 @@ class BenchmarkStorage:
             cursor = conn.cursor()
             cursor.execute("SELECT * FROM evaluations WHERE run_id = ? ORDER BY created_at DESC;", (run_id,))
             rows = cursor.fetchall()
-            return [
-                {
-                    "evaluation_id": r["evaluation_id"],
-                    "run_id": r["run_id"],
-                    "model_id": r["model_id"],
-                    "status": r["status"],
-                    "total_tasks": r["total_tasks"],
-                    "evaluated_tasks": r["evaluated_tasks"],
-                    "successful_requests": r["successful_requests"],
-                    "failed_requests": r["failed_requests"],
-                    "correct_count": r["correct_count"],
-                    "accuracy": r["accuracy"],
-                    "difficulty_breakdown": json.loads(r["difficulty_breakdown_json"]),
-                    "task_type_breakdown": json.loads(r["task_type_breakdown_json"]),
-                    "created_at": r["created_at"],
-                }
-                for r in rows
-            ]
+            return [self._evaluation_metadata(row) for row in rows]
