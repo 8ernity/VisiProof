@@ -11,9 +11,19 @@ from typing import Any, Dict, List, Literal, Optional
 from pydantic import BaseModel, Field, field_validator
 
 
+def public_run_metadata(record: Dict[str, Any]) -> Dict[str, Any]:
+    """Keep renderer choices and fixed instance counts in reviewer storage."""
+    result = dict(record)
+    result["config"] = {k: v for k, v in record.get("config", {}).items() if k != "defect_options"}
+    result["artifacts"] = {k: v for k, v in record.get("artifacts", {}).items()
+                           if k in {"tasks", "tasks_parquet", "validation", "validation_parquet", "manifest", "images_dir"}}
+    result.pop("class_distribution", None)
+    return result
+
+
 class DefectOptions(BaseModel):
     """Configuration options for manufacturing defect generation."""
-    surface: str = Field(default="brushed_steel", description="Surface substrate type: brushed_steel, milled_aluminum, ceramic_tile, galvanized_steel")
+    surface: Literal["brushed_steel", "milled_aluminum", "ceramic_tile", "galvanized_steel"] = Field(default="brushed_steel", description="Surface substrate type")
     classes: List[str] = Field(
         default_factory=lambda: ["scratch", "crack", "dent", "pitting", "stain"],
         description="Enabled defect classes"
@@ -21,9 +31,9 @@ class DefectOptions(BaseModel):
     min_instances: int = Field(default=1, ge=0, le=10, description="Minimum defects per image")
     max_instances: int = Field(default=3, ge=0, le=10, description="Maximum defects per image")
     resolution: List[int] = Field(default_factory=lambda: [512, 512], description="[width, height] in pixels")
-    lighting: str = Field(default="normal", description="Lighting condition: normal, dim, harsh, specular")
-    blur: str = Field(default="none", description="Blur condition")
-    noise: str = Field(default="low", description="Noise level: none, low, medium")
+    lighting: Literal["normal", "dim", "harsh", "specular"] = Field(default="normal", description="Lighting condition")
+    blur: Literal["none", "gaussian", "slight", "medium", "heavy", "motion"] = Field(default="none", description="Blur condition")
+    noise: Literal["none", "low", "medium"] = Field(default="low", description="Noise level")
 
     @field_validator("resolution")
     @classmethod

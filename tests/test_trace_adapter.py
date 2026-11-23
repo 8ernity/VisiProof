@@ -2,6 +2,8 @@
 
 import shutil
 from pathlib import Path
+from PIL import Image
+import pytest
 from packages.benchmark.adapters.trace_adapter import TraceTaskAdapter
 
 
@@ -77,3 +79,30 @@ def test_trace_validation_checks(tmp_path):
     assert "answer_ground_truth_present" in check_names
     assert "prompt_text_valid" in check_names
     assert val.accepted is True
+
+
+@pytest.mark.parametrize("task_type", ["maximum_label", "minimum_label"])
+@pytest.mark.parametrize("difficulty", range(1, 6))
+def test_extremum_answers_and_annotations_match_rendered_scene(tmp_path, task_type, difficulty):
+    adapter = TraceTaskAdapter(task_type)
+    task, answer, validation = adapter.generate("truth", 42, tmp_path, difficulty)
+    replay, replay_answer, replay_validation = adapter.generate("replay", 42, tmp_path, difficulty)
+    values = answer.oracle_inputs["values_by_label"]
+    extremum = (max if task_type == "maximum_label" else min)(values.values())
+    labels = [label for label, value in values.items() if value == extremum]
+    assert labels == [answer.reference_answer]
+    assert answer.reference_method == "trace_scene_extremum_v3"
+    assert answer.oracle_inputs["source_query_id"] == "median_order_statistic_label"
+    assert "median" not in task.question
+    assert task.answer_type == answer.answer_type == "label"
+    assert validation.accepted and replay_validation.accepted
+    assert replay.image_sha256 == task.image_sha256
+    assert replay_answer.reference_answer == answer.reference_answer
+    assert replay_answer.oracle_inputs == answer.oracle_inputs
+    bounds = [(5, 6), (7, 9), (10, 13), (14, 17), (18, 22)][difficulty - 1]
+    assert bounds[0] <= len(values) <= bounds[1]
+    x, y = answer.oracle_inputs["annotation_point"]
+    with Image.open(tmp_path / Path(task.image_path).name) as image:
+        assert 0 <= x < image.width and 0 <= y < image.height
+        assert any(channel < 240 for channel in image.convert("RGB").getpixel((round(x), round(y))))
+    assert "values_by_label" not in task.model_dump()

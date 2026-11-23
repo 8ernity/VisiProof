@@ -1,12 +1,12 @@
 # Testing and Verification Plan — VisiProof AI
-**Team Starter Split Test Taxonomy**
+**Current verification: 2026-11-23**
 
-In the modular starter codebase, tests are clearly classified between **Member 1 (Core Platform)** and **Member 2 (Computer Vision)**:
+Member 2 is implemented. Current results supersede the original starter's skipped-CV status. See [final evidence](../FINAL_VERIFICATION_REPORT.md) and [approval history](member2_agent_progress.md).
 
 ### Test Suite Status Summary
-- **Total Tests Collected:** 79 items
-- **Active Passing Tests (Core Platform):** **62 passed (100% pass rate)**
-- **Pending Implementation Tests (Member 2 CV):** **17 skipped** (`@pytest.mark.skip(reason="Pending Member 2 Computer Vision implementation")`)
+- **Full Python Suite:** **359 passed, zero failures/skips in 63.21s**.
+- **Original Member 2 CV:** **17 acceptance tests enabled and passing**, original assertions retained. The acceptance file has 20 tests total.
+- **Pristine Starting Revision:** 60 passed, 17 skipped, 2 inherited TRACE failures. The adapter compatibility fix resolves both failures.
 - **Frontend Build Status (Member 3):** Clean production build (`npm run build`) completed with 0 errors.
 
 ---
@@ -14,19 +14,20 @@ In the modular starter codebase, tests are clearly classified between **Member 1
 ## 1. Clean environment checks
 
 ```bash
-python -m pip install -r requirements.txt
+python -m pip install -r requirements.lock.txt
 python -m pytest tests/ -q
+python scripts/verify_member2.py --output-dir data/runs/member2_verification
 # In apps/web:
 npm ci
 npm run build
 ```
 
-Actual working commands may differ after migration; update this file from execution. Never fake a clean install if dependencies are unavailable.
+For legacy source-only checkout requirements, see [setup](SETUP.md). The verification script produced a 25-task / 5-scene run (22 accepted, 3 rejected), public JSONL/Parquet bundles, a complete reviewer bundle and a SIMULATED offline evaluation. No live paid model evaluations or interactive browser walkthrough were run. On this Windows host the API tests require local socket access because the restricted sandbox blocks asyncio's internal socket pair.
 
 ## 2. Generation tests
 
 - Generate procedural clean brushed-steel image with fixed seed and valid RGB/width/height.
-- Generate scratch, crack, pitting, stain/discoloration; test dent **only when implemented and approved**.
+- Generate scratch, crack, dent, pitting and stain/discoloration; all five implementations passed their gates.
 - Include clean no-defect control.
 - Verify binary/instance masks correspond to changed areas, sizes and shapes.
 - Check bounding boxes, pixel area and centroid independently from mask PNG.

@@ -80,8 +80,8 @@ export default function GeneratorView({
 
   // Surface Defect Options
   const [defectType, setDefectType] = useState<string>("crack");
-  const [defectSeverity, setDefectSeverity] = useState<string>("moderate");
-  const [lightingCondition, setLightingCondition] = useState<string>("direct");
+  const [surfaceType, setSurfaceType] = useState<string>("brushed_steel");
+  const [lightingCondition, setLightingCondition] = useState<string>("normal");
 
   // Pipeline Execution State
   const [isGenerating, setIsGenerating] = useState<boolean>(false);
@@ -110,7 +110,7 @@ export default function GeneratorView({
               ? Math.max(...d.supported_difficulty_levels)
               : 5,
           ],
-          status: d.id === "manufacturing_defects" ? "pending_cv" : "ready",
+          status: "ready",
         }));
         setFamilies(mapped);
         const currentFam = mapped.find((f) => f.id === selectedFamily) || mapped[0];
@@ -258,6 +258,7 @@ export default function GeneratorView({
 
       if (selectedFamily === "manufacturing_defects" || selectedFamily === "combined") {
         spec.defect_options = {
+          surface: surfaceType,
           classes: [defectType],
           lighting: lightingCondition,
         };
@@ -467,7 +468,7 @@ export default function GeneratorView({
             <div className="bento-card p-5 sm:p-6 space-y-4">
               <div>
                 <h3 className="text-sm font-bold text-[#16161A] dark:text-[#F4F4F8]">Surface Defect Parameters</h3>
-                <p className="text-[11px] text-[#6E6E7A] dark:text-[#A1A1B3]">Defect class, severity and synthetic lighting</p>
+                <p className="text-[11px] text-[#6E6E7A] dark:text-[#A1A1B3]">Defect class, substrate and synthetic lighting</p>
               </div>
 
               <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
@@ -482,19 +483,21 @@ export default function GeneratorView({
                     <option value="crack" className="bg-white dark:bg-[#1C1C26]">Structural Crack</option>
                     <option value="dent" className="bg-white dark:bg-[#1C1C26]">Impact Dent</option>
                     <option value="pitting" className="bg-white dark:bg-[#1C1C26]">Corrosion Pitting</option>
+                    <option value="stain" className="bg-white dark:bg-[#1C1C26]">Surface Stain</option>
                   </select>
                 </div>
 
                 <div className="space-y-1">
-                  <label className="text-xs font-semibold text-zinc-700 dark:text-zinc-300">Severity</label>
+                  <label className="text-xs font-semibold text-zinc-700 dark:text-zinc-300">Surface Material</label>
                   <select
-                    value={defectSeverity}
-                    onChange={(e) => setDefectSeverity(e.target.value)}
+                    value={surfaceType}
+                    onChange={(e) => setSurfaceType(e.target.value)}
                     className="bento-input w-full px-3 py-2 text-xs"
                   >
-                    <option value="minor" className="bg-white dark:bg-[#1C1C26]">Minor / Hairline</option>
-                    <option value="moderate" className="bg-white dark:bg-[#1C1C26]">Moderate</option>
-                    <option value="severe" className="bg-white dark:bg-[#1C1C26]">Critical Failure</option>
+                    <option value="brushed_steel" className="bg-white dark:bg-[#1C1C26]">Brushed Steel</option>
+                    <option value="milled_aluminum" className="bg-white dark:bg-[#1C1C26]">Milled Aluminum</option>
+                    <option value="ceramic_tile" className="bg-white dark:bg-[#1C1C26]">Ceramic Tile</option>
+                    <option value="galvanized_steel" className="bg-white dark:bg-[#1C1C26]">Galvanized Steel</option>
                   </select>
                 </div>
 
@@ -505,9 +508,10 @@ export default function GeneratorView({
                     onChange={(e) => setLightingCondition(e.target.value)}
                     className="bento-input w-full px-3 py-2 text-xs"
                   >
-                    <option value="direct" className="bg-white dark:bg-[#1C1C26]">Direct Overhead</option>
-                    <option value="oblique" className="bg-white dark:bg-[#1C1C26]">Oblique Glancing</option>
-                    <option value="diffuse" className="bg-white dark:bg-[#1C1C26]">Diffuse Ambient</option>
+                    <option value="normal" className="bg-white dark:bg-[#1C1C26]">Normal Ambient</option>
+                    <option value="specular" className="bg-white dark:bg-[#1C1C26]">Glancing Highlight</option>
+                    <option value="dim" className="bg-white dark:bg-[#1C1C26]">Dim Ambient</option>
+                    <option value="harsh" className="bg-white dark:bg-[#1C1C26]">Harsh Directional</option>
                   </select>
                 </div>
               </div>

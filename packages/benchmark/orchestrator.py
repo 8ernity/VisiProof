@@ -8,17 +8,18 @@ and legacy multimodal visual reasoning families.
 from __future__ import annotations
 
 import datetime
+import hashlib
 import json
 import uuid
+from functools import cached_property
 from pathlib import Path
 from typing import Any, Dict, List, Optional, Tuple
 import cv2
+import numpy as np
 
-from .adapters import GripTaskAdapter, SyntheticGroundedAdapter, TraceTaskAdapter
 from .defects.generation import DefectGenerator
-from .defects.questions import DefectQuestionFactory, QuestionCategory
+from .defects.questions import DefectQuestionFactory
 from .defects.validation import IndependentDefectValidator
-from .defects.surfaces import SurfaceType
 from .exporter import DatasetExporter
 from .schemas import (
     AnswerKeyRecord,
@@ -61,11 +62,15 @@ FAMILY_TASK_TYPES: Dict[str, List[str]] = {
     ],
 }
 
-COMMIT_HASHES = {
-    "autodefect_cv": "98c5d6d193b6a07393c220bfb5389a86d5608111",
-    "industrialdefect_lib": "f2111a58492fd5c7ddad6a021eeaf167dab715b1",
-    "mmad": "49db95b39b49acd344c7b915d0b422b09d303102",
-}
+def _write_png(path: Path, pixels: np.ndarray, *, rgb: bool = False) -> str:
+    """Persist lossless pixels, verify the file, and hash the encoded artifact."""
+    encoded = cv2.cvtColor(pixels, cv2.COLOR_RGB2BGR) if rgb else pixels
+    if not cv2.imwrite(str(path), encoded):
+        raise OSError(f"Could not write PNG: {path.name}")
+    restored = cv2.imread(str(path), cv2.IMREAD_UNCHANGED)
+    if restored is None or not np.array_equal(restored, encoded):
+        raise OSError(f"PNG pixel verification failed: {path.name}")
+    return hashlib.sha256(path.read_bytes()).hexdigest()
 
 
 class BenchmarkOrchestrator:
@@ -73,10 +78,22 @@ class BenchmarkOrchestrator:
 
     def __init__(self, storage: Optional[BenchmarkStorage] = None):
         self.storage = storage or BenchmarkStorage()
-        self.trace_adapter = TraceTaskAdapter()
-        self.grip_adapter = GripTaskAdapter()
-        self.synthetic_adapter = SyntheticGroundedAdapter()
         self.validator = IndependentDefectValidator()
+
+    @cached_property
+    def trace_adapter(self):
+        from .adapters import TraceTaskAdapter
+        return TraceTaskAdapter()
+
+    @cached_property
+    def grip_adapter(self):
+        from .adapters import GripTaskAdapter
+        return GripTaskAdapter()
+
+    @cached_property
+    def synthetic_adapter(self):
+        from .adapters import SyntheticGroundedAdapter
+        return SyntheticGroundedAdapter()
 
     def generate_run(self, spec: GenerationSpec, run_id: Optional[str] = None) -> RunManifest:
         """Execute a complete generation run based on the given specification."""
@@ -90,9 +107,13 @@ class BenchmarkOrchestrator:
         masks_dir = private_dir / "masks"
         instances_dir = private_dir / "instances"
         annotations_dir = private_dir / "annotations"
+        scenes_dir = private_dir / "scenes"
+        substrates_dir = private_dir / "substrates"
         masks_dir.mkdir(parents=True, exist_ok=True)
         instances_dir.mkdir(parents=True, exist_ok=True)
         annotations_dir.mkdir(parents=True, exist_ok=True)
+        scenes_dir.mkdir(parents=True, exist_ok=True)
+        substrates_dir.mkdir(parents=True, exist_ok=True)
 
         task_records: List[TaskRecord] = []
         answer_records: List[AnswerKeyRecord] = []
@@ -148,6 +169,8 @@ class BenchmarkOrchestrator:
             ]
 
             q_factory = DefectQuestionFactory(seed=base_seed)
+            if "comparison" in categories and (classes == ["none"] or max_inst < 2):
+                raise ValueError("Comparison requires at least two defects; choose defect classes and max_instances >= 2.")
             task_idx = 1
             image_idx = 1
 
@@ -157,8 +180,8 @@ class BenchmarkOrchestrator:
                 gen = DefectGenerator(width=res[0], height=res[1], seed=img_seed)
 
                 # Ensure minimum 2 instances when comparison is required
-                effective_min = 2 if categories == ["comparison"] else min_inst
-                effective_max = max(effective_min, max_inst)
+                effective_min = max(2, min_inst) if "comparison" in categories else min_inst
+                effective_max = max_inst
 
                 scene = gen.generate_scene(
                     image_id=img_id,
@@ -173,12 +196,25 @@ class BenchmarkOrchestrator:
                 images_count += 1
 
                 # Save private ground truth mask and instance mask
-                cv2.imwrite(str(masks_dir / f"{img_id}.png"), scene.binary_mask)
-                cv2.imwrite(str(instances_dir / f"{img_id}.png"), scene.instance_mask)
+                mask_hash = _write_png(masks_dir / f"{img_id}.png", scene.binary_mask)
+                instance_hash = _write_png(instances_dir / f"{img_id}.png", scene.instance_mask)
+                source_hash = _write_png(scenes_dir / f"{img_id}.png", scene.rgb_image, rgb=True)
+                substrate_hash = _write_png(substrates_dir / f"{img_id}.png", scene.clean_substrate, rgb=True)
 
                 # Save private annotation JSON
                 ann_path = annotations_dir / f"{img_id}.json"
-                ann_path.write_text(json.dumps(scene.to_restricted_record(), indent=2), encoding="utf-8")
+                annotation = scene.to_restricted_record()
+                annotation.update({
+                    "image_path": f"private/scenes/{img_id}.png",
+                    "image_sha256": source_hash,
+                    "mask_sha256": mask_hash,
+                    "instance_mask_sha256": instance_hash,
+                    "clean_substrate_path": f"private/substrates/{img_id}.png",
+                    "clean_substrate_sha256": substrate_hash,
+                    "image_pixel_sha256": scene.image_sha256,
+                    "mask_pixel_sha256": scene.mask_sha256,
+                })
+                ann_path.write_text(json.dumps(annotation, indent=2), encoding="utf-8")
 
                 # Track classes
                 for inst in scene.instances:
@@ -186,7 +222,7 @@ class BenchmarkOrchestrator:
 
                 # Generate questions for this scene
                 # Rotate across requested categories & difficulty levels
-                for cat_str in categories:
+                for category_idx, cat_str in enumerate(categories):
                     if len(task_records) >= total_requested:
                         break
 
@@ -195,7 +231,7 @@ class BenchmarkOrchestrator:
                         continue
 
                     task_id = f"{run_id}_t{task_idx:04d}"
-                    diff_level = levels[(task_idx - 1) % len(levels)]
+                    diff_level = levels[(image_idx - 1 + category_idx) % len(levels)]
 
                     task_dict, key_dict, challenge_img = q_factory.generate_task(
                         scene=scene,
@@ -208,11 +244,7 @@ class BenchmarkOrchestrator:
                     # Save the challenge image (with any rendered visual markers)
                     img_filename = f"{task_id}.png"
                     img_full_path = images_dir / img_filename
-                    cv2.imwrite(str(img_full_path), challenge_img)
-
-                    # Calculate SHA-256 of challenge image
-                    import hashlib
-                    img_sha = hashlib.sha256(challenge_img.tobytes()).hexdigest()
+                    img_sha = _write_png(img_full_path, challenge_img, rgb=True)
 
                     # Independent validation check
                     is_valid, report_dict = self.validator.validate_task_and_answer(
@@ -238,8 +270,8 @@ class BenchmarkOrchestrator:
                         task_id=task_id,
                         accepted=is_valid,
                         checks=val_checks,
-                        rejection_codes=[] if is_valid else ["validation_rule_failure"],
-                        validator_version="2.0.0",
+                        rejection_codes=[c.name for c in val_checks if not c.passed],
+                        validator_version="3.0.0",
                     )
 
                     # Create canonical TaskRecord and AnswerKeyRecord
@@ -464,10 +496,14 @@ class BenchmarkOrchestrator:
             artifacts["validation_parquet"] = "validation.parquet"
             artifacts["answer_key_parquet"] = "answer_key.parquet"
 
-        generator_sources = dict(COMMIT_HASHES)
-        generator_sources["trace_commit"] = TraceTaskAdapter.COMMIT_SHA
-        generator_sources["grip_commit"] = GripTaskAdapter.COMMIT_SHA
-        generator_sources["codebased_commit"] = SyntheticGroundedAdapter.COMMIT_SHA
+        if family in ("manufacturing_defects", "defects", "manufacturing"):
+            generator_sources = {"visiproof_procedural": "v1", "question_factory": "v3", "independent_validator": "v3"}
+        else:
+            generator_sources = {
+                "trace_commit": "5657d0dd154f385ddc4053a89fc89b103af1a097",
+                "grip_commit": "0681023279aec945228b44077ce20332d38fdded",
+                "codebased_commit": "174f180175f0063ed0f81cb1690746c437a29fae",
+            }
 
         manifest = RunManifest(
             run_id=run_id,

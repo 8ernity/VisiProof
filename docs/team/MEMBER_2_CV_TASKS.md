@@ -1,6 +1,8 @@
 # Member 2 — Computer Vision & Benchmark Engineering Task Guide
 **VisiProof AI • Innodata Hackathon Track 2: Visual Task Factory**
 
+**Implemented and independently verified on 2026-11-23.** All 17 original CV acceptance tests are enabled. See [current evidence](../../FINAL_VERIFICATION_REPORT.md) and [agent approval history](../member2_agent_progress.md). The AutoDefect and IndustrialDefect adapters use original CPU implementations; no external code or assets were copied.
+
 Welcome, Member 2! You own the **Computer Vision Defect Generation, Surface Synthesis, Question Construction, and Independent Scientific Validation Engine**.
 
 This document defines your complete technical scope, canonical interfaces, function signatures, input/output specifications, and acceptance tests.
@@ -155,7 +157,7 @@ class IndependentDefectValidator:
 ## 4. Verification & Testing
 
 Your acceptance tests are ready in `tests/test_defect_benchmark.py`.
-Remove the `@pytest.mark.skip` decorators on your tests as you implement each feature.
+The implementation removes all 17 pending-CV skip decorators while preserving the original assertions.
 
 Run your tests using:
 ```bash

@@ -18,6 +18,7 @@ from .schemas import (
     RunManifest,
     TaskRecord,
     ValidationReportRecord,
+    public_run_metadata,
 )
 
 
@@ -110,17 +111,41 @@ class DatasetExporter:
         3. Protects against Zip-Slip path manipulation.
         """
         zip_buffer = io.BytesIO()
+        public_tasks = []
+        if not include_answer_key:
+            task_file = run_dir / "tasks.jsonl"
+            if task_file.exists():
+                public_tasks = [json.loads(line) for line in task_file.read_text(encoding="utf-8").splitlines() if line.strip()]
+                public_tasks = [task for task in public_tasks if task.get("validation_status") == "accepted"]
+        public_images = {task["image_path"] for task in public_tasks}
+        public_ids = {task["task_id"] for task in public_tasks}
         with zipfile.ZipFile(zip_buffer, mode="w", compression=zipfile.ZIP_DEFLATED) as zf:
             # Add manifest
             manifest_path = run_dir / "manifest.json"
             if manifest_path.exists():
-                zf.write(manifest_path, arcname="manifest.json")
+                if include_answer_key:
+                    zf.write(manifest_path, arcname="manifest.json")
+                else:
+                    manifest = public_run_metadata(json.loads(manifest_path.read_text(encoding="utf-8")))
+                    manifest["export_scope"] = "accepted_tasks"
+                    manifest["exported_tasks"] = len(public_tasks)
+                    manifest["artifacts"] = {"tasks": f"tasks.{output_format}", "validation": f"validation.{output_format}",
+                                             "manifest": "manifest.json", "images_dir": "images/"}
+                    zf.writestr("manifest.json", json.dumps(manifest, indent=2))
 
             if output_format == "parquet":
                 # Parquet tasks - must be valid and present, never silently fall back
                 tasks_pq = run_dir / "tasks.parquet"
                 if tasks_pq.exists():
-                    zf.write(tasks_pq, arcname="tasks.parquet")
+                    if include_answer_key:
+                        zf.write(tasks_pq, arcname="tasks.parquet")
+                    else:
+                        frame = pd.read_parquet(tasks_pq)
+                        selected = frame[frame["validation_status"].eq("accepted")]
+                        public_images = set(selected["image_path"])
+                        buffer = io.BytesIO()
+                        selected.to_parquet(buffer, index=False)
+                        zf.writestr("tasks.parquet", buffer.getvalue())
                 else:
                     raise FileNotFoundError(
                         f"Requested Parquet export failed: 'tasks.parquet' was not found in {run_dir}."
@@ -145,7 +170,10 @@ class DatasetExporter:
                 else:
                     val_pub_pq = run_dir / "validation_public.parquet"
                     if val_pub_pq.exists():
-                        zf.write(val_pub_pq, arcname="validation.parquet")
+                        frame = pd.read_parquet(val_pub_pq)
+                        buffer = io.BytesIO()
+                        frame[frame["task_id"].isin(public_ids)].to_parquet(buffer, index=False)
+                        zf.writestr("validation.parquet", buffer.getvalue())
                     else:
                         raise FileNotFoundError(
                             f"Requested Parquet export failed: 'validation_public.parquet' was not found in {run_dir}."
@@ -154,7 +182,10 @@ class DatasetExporter:
                 # Standard JSONL tasks
                 tasks_path = run_dir / "tasks.jsonl"
                 if tasks_path.exists():
-                    zf.write(tasks_path, arcname="tasks.jsonl")
+                    if include_answer_key:
+                        zf.write(tasks_path, arcname="tasks.jsonl")
+                    else:
+                        zf.writestr("tasks.jsonl", "".join(json.dumps(task) + "\n" for task in public_tasks))
 
                 # Validation records
                 if include_answer_key:
@@ -171,7 +202,8 @@ class DatasetExporter:
                     # Public Mode: ONLY safe validation summaries with ZERO answer leakage
                     val_pub_path = run_dir / "validation_public.jsonl"
                     if val_pub_path.exists():
-                        zf.write(val_pub_path, arcname="validation.jsonl")
+                        records = [json.loads(line) for line in val_pub_path.read_text(encoding="utf-8").splitlines() if line.strip()]
+                        zf.writestr("validation.jsonl", "".join(json.dumps(record) + "\n" for record in records if record["task_id"] in public_ids))
                     else:
                         # Dynamically sanitize if public file not found
                         val_path = run_dir / "validation.jsonl"
@@ -181,14 +213,17 @@ class DatasetExporter:
                                 if not line.strip():
                                     continue
                                 rec = ValidationReportRecord.model_validate_json(line)
-                                sanitized_lines.append(rec.to_public_safe().model_dump_json())
+                                if rec.task_id in public_ids:
+                                    sanitized_lines.append(rec.to_public_safe().model_dump_json())
                             zf.writestr("validation.jsonl", "\n".join(sanitized_lines) + "\n")
 
             # Add images
             images_dir = run_dir / "images"
             if images_dir.exists():
                 for img_file in images_dir.glob("*.png"):
-                    zf.write(img_file, arcname=f"images/{img_file.name}")
+                    image_path = f"images/{img_file.name}"
+                    if include_answer_key or image_path in public_images:
+                        zf.write(img_file, arcname=image_path)
 
             # If authorized reviewer export, include private masks and annotations
             if include_answer_key:

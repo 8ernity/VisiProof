@@ -1,20 +1,16 @@
-"""
-AutoDefect-CV Adapter for VisiProof AI.
-[PENDING MEMBER 2 IMPLEMENTATION — Computer Vision & Benchmark Engineering]
+"""AutoDefect-compatible interface backed by VisiProof's original CPU renderer.
 
-Adapts procedural defect models from AutoDefect-CV to canonical benchmark schemas.
-Actual procedural defect rendering logic is assigned to Member 2.
+No upstream AutoDefect-CV source or assets are imported. Semantic classes, masks
+and annotations come from the canonical in-project generator.
 """
 
-from typing import Any, Dict, List, Optional
+from typing import List, Optional
 from ..defects.annotations import DefectScene
+from ..defects.generation import DefectGenerator
 
 
 class AutoDefectAdapter:
-    """
-    Adapter implementing the DefectSource protocol using procedural synthesis.
-    Pending Member 2 implementation.
-    """
+    """Translate adapter options into the canonical scene-generation contract."""
 
     def __init__(self, width: int = 512, height: int = 512):
         self.width = width
@@ -31,6 +27,12 @@ class AutoDefectAdapter:
         lighting: str = "normal",
         noise_level: float = 0.02,
     ) -> DefectScene:
-        raise NotImplementedError(
-            "Computer Vision module pending Member 2 implementation: AutoDefectAdapter scene generation"
+        return DefectGenerator(self.width, self.height, seed).generate_scene(
+            image_id=image_id,
+            surface_type=surface,
+            defect_classes=classes,
+            min_instances=min_instances,
+            max_instances=max_instances,
+            lighting=lighting,
+            noise_level=noise_level,
         )

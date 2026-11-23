@@ -14,7 +14,7 @@ from fastapi.responses import FileResponse, StreamingResponse
 
 from packages.benchmark.exporter import DatasetExporter
 from packages.benchmark.orchestrator import BenchmarkOrchestrator
-from packages.benchmark.schemas import GenerationSpec, RunManifest
+from packages.benchmark.schemas import GenerationSpec, RunManifest, public_run_metadata
 from packages.benchmark.storage import BenchmarkStorage
 from services.api.dependencies import check_reviewer_credentials, require_reviewer_auth
 
@@ -34,7 +34,7 @@ async def create_run(spec: GenerationSpec):
         return {
             "run_id": manifest.run_id,
             "status": "completed",
-            "manifest": manifest.model_dump(),
+            "manifest": public_run_metadata(manifest.model_dump()),
         }
     except ValueError as e:
         raise HTTPException(status_code=400, detail=str(e))
@@ -47,7 +47,7 @@ async def create_run(spec: GenerationSpec):
 @router.get("", response_model=List[Dict[str, Any]])
 async def list_runs():
     """List all benchmark runs in descending order."""
-    return storage.list_runs()
+    return [public_run_metadata(record) for record in storage.list_runs()]
 
 
 @router.get("/{run_id}", response_model=Dict[str, Any])
@@ -56,7 +56,7 @@ async def get_run_details(run_id: str):
     run_meta = storage.get_run(run_id)
     if not run_meta:
         raise HTTPException(status_code=404, detail=f"Run '{run_id}' not found.")
-    return run_meta
+    return public_run_metadata(run_meta)
 
 
 @router.get("/{run_id}/tasks", response_model=List[Dict[str, Any]])
