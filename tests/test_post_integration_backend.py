@@ -557,7 +557,12 @@ def test_retry_failed_creates_new_immutable_evaluation_only_of_failed_tasks(retr
     assert child["provenance"]["retry_failed_from"] == parent["evaluation_id"]
     assert child["provenance"]["generation_seed"] == 42
     assert state["calls"] == ["image-1.png"]
-    assert storage.get_evaluation(parent["evaluation_id"]) == parent
+    updated_parent = storage.get_evaluation(parent["evaluation_id"])
+    bookkeeping = {"retryable_failed", "retry_children"}
+    assert {key: value for key, value in updated_parent.items() if key not in bookkeeping} == {
+        key: value for key, value in parent.items() if key not in bookkeeping}
+    assert updated_parent["retryable_failed"] == 0
+    assert updated_parent["retry_children"] == [child["evaluation_id"]]
     assert "secret-canary" not in json.dumps(child)
     assert all(prediction["task_id"] != "task-3" for prediction in child["predictions"])
 

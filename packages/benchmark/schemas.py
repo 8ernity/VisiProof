@@ -259,6 +259,14 @@ class ModelPrediction(BaseModel):
     error_category: Optional[str] = Field(default=None, description="Evidence-backed failure category")
 
 
+class EvaluationCheckpointPlan(BaseModel):
+    """Private frozen execution plan; scoring fingerprints never enter public responses."""
+    task: TaskRecord
+    image_sha256: str = Field(pattern=r"^[0-9a-f]{64}$")
+    prompt_sha256: str = Field(pattern=r"^[0-9a-f]{64}$")
+    scoring_sha256: str = Field(pattern=r"^[0-9a-f]{64}$")
+
+
 class EvaluationSummary(BaseModel):
     """Aggregate benchmark evaluation results."""
     evaluation_id: str

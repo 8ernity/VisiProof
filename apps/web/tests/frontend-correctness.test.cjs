@@ -7,6 +7,20 @@ const ts = require('typescript');
 const React = require('react');
 const { renderToStaticMarkup } = require('react-dom/server');
 
+function memoryStorage() {
+  const values = new Map();
+  return { getItem: key => values.get(key) ?? null, setItem: (key, value) => values.set(key, value), removeItem: key => values.delete(key) };
+}
+let compiledApi;
+function loadApi(options = {}) {
+  const filename = path.resolve(__dirname, '../lib/api.ts');
+  compiledApi ??= ts.transpileModule(fs.readFileSync(filename, 'utf8'), { compilerOptions: { module: ts.ModuleKind.CommonJS } }).outputText;
+  const mod = { exports: {} };
+  vm.runInNewContext(compiledApi, { module: mod, exports: mod.exports, sessionStorage: options.storage || memoryStorage(),
+    crypto: require('node:crypto').webcrypto, fetch: options.fetch, ...options.globals }, { filename });
+  return mod.exports;
+}
+
 // Render actual components offline. Effects do not run during server rendering;
 // the fixture supplies the component's persisted-data state in declaration order.
 function renderComponent(name, state, props, options = {}) {
@@ -22,6 +36,7 @@ function renderComponent(name, state, props, options = {}) {
   }).outputText;
   const mod = { exports: {} };
   const localRequire = spec => spec === 'react' ? fixtureReact : spec === 'framer-motion' ? { motion: { div: 'div' }, AnimatePresence: React.Fragment } : spec.startsWith('../components/') ? options.components[spec.split('/').at(-1)] : spec === 'lucide-react' ? new Proxy({}, { get: () => () => null }) : spec === '../lib/metrics' ? loadMetrics() : spec === '../lib/api' ? {
+    ...loadApi(options),
     getTaskImageUrl: (runId, taskId) => `/images/${runId}/${taskId}.png`,
     getTaskMaskUrl: (runId, taskId) => `/review/${runId}/${taskId}/mask`,
     ...options.api,
@@ -610,4 +625,349 @@ test('settings describes only an OpenRouter override and separate server OpenAI 
   }).replace(/<[^>]*>/g, ' ').replace(/\s+/g, ' ');
   assert.match(html, /Used only for OpenRouter evaluations.*Direct OpenAI uses a separate server-configured OpenAI key.*never sent to OpenAI/);
   assert.doesNotMatch(html, /Frontier Model API Key|GPT-4o|Claude 3\.5/);
+});
+
+const checkpoint = (overrides = {}) => ({ ...evaluation, checkpoint_version: 1, status: 'interrupted',
+  client_request_id: 'persisted-request', checkpoint_counts: { completed: 2, pending: 3, in_flight: 0, uncertain: 1 },
+  retryable_failed: 0, retryable_uncertain: 1, retry_children: [], resume_available: true,
+  execution: { lease_active: false, lease_epoch: 1, lease_expires_at: null }, ...overrides });
+const clickText = (tree, text) => {
+  const button = findNode(tree, node => node.type === 'button' && React.Children.toArray(node.props.children).join('') === text);
+  assert.ok(button, `Missing button: ${text}`);
+  return button;
+};
+function checkpointFixture(value, options = {}) {
+  return evaluationFixture(value.model_id, { ...options,
+    state: [value.model_id, 2, 'fixture-openrouter-override', false, '', 0, null, [value], false, null, null, null, [], null, false],
+    api: { fetchRunEvaluations: async () => [value], ...options.api },
+  });
+}
+
+test('actual recovery journal serializes only whitelisted identity and intent, and refuses ID/payload rebinding', () => {
+  const storage = memoryStorage(), api = loadApi({ storage });
+  const request = { run_id: 'run_one', client_request_id: 'stable-id', api_key: 'PRIVATE_ROOT_KEY', reviewerKey: 'PRIVATE_REVIEWER',
+    payload: { provider: 'openrouter', model_id: 'google/gemini-2.5-flash', sample_size: 2, api_key: 'PRIVATE_PROVIDER_KEY', reviewer_key: 'PRIVATE_REVIEWER', nested: { secret: 'PRIVATE_NESTED' } } };
+  api.persistEvaluationRequest(request);
+  const raw = storage.getItem('visiproof_evaluation_requests');
+  assert.doesNotMatch(raw, /PRIVATE_|api_key|reviewer|nested/);
+  assert.deepEqual(JSON.parse(raw), [{ run_id: 'run_one', client_request_id: 'stable-id', payload: { model_id: 'google/gemini-2.5-flash', provider: 'openrouter', sample_size: 2 } }]);
+  assert.throws(() => api.persistEvaluationRequest({ ...request, payload: { ...request.payload, sample_size: 3 } }), /already bound to a different payload/);
+  assert.equal(storage.getItem('visiproof_evaluation_requests'), raw);
+  api.acknowledgeEvaluationRequest('stable-id');
+  assert.equal(api.readEvaluationJournal().length, 0);
+});
+
+for (const failure of ['unavailable secure UUID', 'blocked session storage']) {
+  test(`${failure} prevents all evaluation transport`, async () => {
+    let calls = 0;
+    const storage = failure === 'blocked session storage' ? { getItem: () => null, setItem: () => { throw new Error('quota'); } } : memoryStorage();
+    const fixture = evaluationFixture('mock_vision_v1', { storage, globals: failure === 'unavailable secure UUID' ? { crypto: undefined } : {},
+      api: { startEvaluation: () => { calls++; } } });
+    await findNode(fixture.render(), node => node.type === 'form').props.onSubmit({ preventDefault() {} });
+    assert.equal(calls, 0);
+    assert.match(fixture.state[6], failure === 'blocked session storage' ? /Could not save the recovery request.*No evaluation was sent/ : /Secure request IDs are unavailable/);
+  });
+}
+
+test('request ID and semantic payload are stored before transport and retained after a lost response', async () => {
+  const storage = memoryStorage(), calls = [];
+  const fixture = evaluationFixture('mock_vision_v1', { storage, api: { startEvaluation: async (id, payload) => {
+    const records = JSON.parse(storage.getItem('visiproof_evaluation_requests'));
+    assert.equal(records.length, 1);
+    assert.equal(records[0].client_request_id, payload.client_request_id);
+    assert.equal(records[0].payload.sample_size, 2);
+    assert.equal(records[0].payload.api_key, undefined);
+    calls.push(payload);
+    throw new Error('Lost response');
+  } } });
+  await findNode(fixture.render(), node => node.type === 'form').props.onSubmit({ preventDefault() {} });
+  assert.equal(calls.length, 1);
+  assert.match(calls[0].client_request_id, /^[0-9a-f-]{36}$/);
+  assert.equal(loadApi({ storage }).readEvaluationJournal().length, 1);
+  assert.match(fixture.state[6], /Lost response.*No automatic retry/);
+});
+
+test('refresh restores a lost-response request without execution, then recovery reuses its immutable ID and payload', async () => {
+  const storage = memoryStorage(), api = loadApi({ storage });
+  const saved = api.persistEvaluationRequest({ run_id: 'run_one', client_request_id: 'original-id', payload: { provider: 'openrouter', model_id: 'google/gemini-2.5-flash', sample_size: 2 } });
+  const calls = [], effects = [];
+  const fixture = evaluationFixture('gpt-6-luna', { storage, effects, api: {
+    fetchEvaluationRequest: async () => { throw Object.assign(new Error('Not found'), { status: 404 }); },
+    fetchRunEvaluations: async () => [], startEvaluation: async (id, payload) => {
+      calls.push({ id, payload }); return { evaluation_id: 'acknowledged', status: 'running', replayed: true, summary: checkpoint({ run_id: 'run_one' }) };
+    },
+  } });
+  fixture.render();
+  effects[5]();
+  assert.equal(calls.length, 0);
+  assert.equal(fixture.state[12][0].client_request_id, 'original-id');
+  await clickText(fixture.render(), 'Recover same request').props.onClick({ currentTarget: null });
+  let tree = fixture.render();
+  const modalText = renderToStaticMarkup(findNode(tree, node => node.type === 'dialog'));
+  assert.match(modalText, /original-id/);
+  assert.equal(calls.length, 0);
+  clickText(tree, 'Cancel evaluation').props.onClick();
+  assert.equal(calls.length, 0);
+  await clickText(fixture.render(), 'Recover same request').props.onClick({ currentTarget: null });
+  tree = fixture.render();
+  await confirmEvaluation(tree).props.onClick();
+  assert.equal(calls.length, 1);
+  assert.equal(calls[0].payload.client_request_id, saved.client_request_id);
+  assert.equal(calls[0].payload.model_id, 'google/gemini-2.5-flash');
+  assert.equal(calls[0].payload.provider, 'openrouter');
+  assert.equal(calls[0].payload.sample_size, 2);
+  assert.equal(api.readEvaluationJournal().length, 0);
+});
+
+test('read-only saved-ID lookup acknowledges an existing interrupted job with zero POSTs', async () => {
+  const storage = memoryStorage(), api = loadApi({ storage });
+  api.persistEvaluationRequest({ run_id: 'run_one', client_request_id: 'original-id', payload: { provider: 'mock', model_id: 'mock_vision_v1', sample_size: 2 } });
+  let posts = 0;
+  const effects = [], existing = checkpoint({ client_request_id: 'original-id' });
+  const fixture = evaluationFixture('mock_vision_v1', { storage, effects, api: {
+    fetchEvaluationRequest: async () => existing, fetchRunEvaluations: async () => [existing], startEvaluation: async () => { posts++; },
+  } });
+  fixture.render(); effects[5]();
+  await clickText(fixture.render(), 'Recover same request').props.onClick({ currentTarget: null });
+  assert.equal(posts, 0);
+  assert.equal(api.readEvaluationJournal().length, 0);
+  assert.equal(fixture.state[10].evaluation_id, existing.evaluation_id);
+});
+
+for (const provider of ['openrouter', 'openai']) {
+  test(`${provider} resume requires consent, is single-flight and sends only confirmed plus its own credential`, async () => {
+    let resolve;
+    const calls = [], response = new Promise(done => { resolve = done; });
+    const value = checkpoint({ provider_id: provider, model_id: provider === 'openai' ? 'gpt-6-luna' : 'google/gemini-2.5-flash', is_mock: false });
+    const fixture = checkpointFixture(value, { api: { resumeEvaluation: (id, payload, reviewer) => { calls.push({ id, payload, reviewer }); return response; } } });
+    clickText(fixture.render(), 'Resume 3 pending requests').props.onClick({ currentTarget: null });
+    let tree = fixture.render();
+    assert.match(renderToStaticMarkup(findNode(tree, node => node.type === 'dialog')), /Completed answers, including incorrect answers, are retained/);
+    clickText(tree, 'Cancel evaluation').props.onClick();
+    assert.equal(calls.length, 0);
+    clickText(fixture.render(), 'Resume 3 pending requests').props.onClick({ currentTarget: null });
+    tree = fixture.render();
+    const confirm = clickText(tree, 'Confirm 3 requests');
+    const first = confirm.props.onClick(), second = confirm.props.onClick();
+    assert.equal(calls.length, 1);
+    assert.equal(calls[0].id, value.evaluation_id);
+    assert.deepEqual(Object.keys(calls[0].payload).sort(), provider === 'openrouter' ? ['api_key', 'confirmed'] : ['confirmed']);
+    assert.equal(calls[0].payload.confirmed, true);
+    assert.equal(calls[0].payload.api_key, provider === 'openrouter' ? 'fixture-openrouter-override' : undefined);
+    assert.equal(calls[0].reviewer, 'fixture-reviewer');
+    resolve({ evaluation_id: value.evaluation_id, status: 'interrupted', summary: value });
+    await Promise.all([first, second]);
+  });
+}
+
+for (const counts of [
+  { completed: 5, pending: 0, in_flight: 1, uncertain: 0 },
+  { completed: 6, pending: 0, in_flight: 0, uncertain: 0 },
+]) {
+  test(`zero-pending recovery explicitly reconciles ${counts.in_flight ? 'expired in-flight work' : 'the final committed task'} with zero new requests`, async () => {
+    const value = checkpoint({ status: 'running', checkpoint_counts: counts });
+    const calls = [], fixture = checkpointFixture(value, { api: { resumeEvaluation: async (id, payload) => {
+      calls.push({ id, payload }); return { evaluation_id: id, status: 'completed', summary: value };
+    } } });
+    clickText(fixture.render(), 'Recover interrupted evaluation (0 new requests)').props.onClick({ currentTarget: null });
+    const tree = fixture.render(), modal = findNode(tree, node => node.type === 'dialog');
+    assert.match(renderToStaticMarkup(modal), /0 new requests: reconcile saved checkpoints only.*no requests are replayed/);
+    await clickText(tree, 'Confirm 0 requests').props.onClick();
+    assert.equal(calls.length, 1);
+    assert.deepEqual(Object.keys(calls[0].payload), ['confirmed']);
+  });
+}
+
+for (const provider of ['mock', 'openrouter', 'openai']) {
+  test(`${provider} uncertain retry requires separate consent and duplicate-charge acknowledgment, then creates one linked child`, async () => {
+    let resolve;
+    const calls = [], storage = memoryStorage(), response = new Promise(done => { resolve = done; });
+    const value = checkpoint({ provider_id: provider, model_id: provider === 'openai' ? 'gpt-6-luna' : provider === 'openrouter' ? 'google/gemini-2.5-flash' : 'mock_vision_v1', is_mock: provider === 'mock', resume_available: false });
+    const fixture = checkpointFixture(value, { storage, api: { startEvaluation: (id, payload) => { calls.push({ id, payload }); return response; } } });
+    clickText(fixture.render(), 'Retry 1 uncertain requests').props.onClick({ currentTarget: null });
+    let tree = fixture.render();
+    assert.match(renderToStaticMarkup(findNode(tree, node => node.type === 'dialog')), /may already have been processed and charged.*duplicate provider charges/);
+    clickText(tree, 'Cancel evaluation').props.onClick();
+    assert.equal(calls.length, 0);
+    clickText(fixture.render(), 'Retry 1 uncertain requests').props.onClick({ currentTarget: null });
+    tree = fixture.render();
+    const confirmWithoutAck = clickText(tree, 'Confirm 1 requests');
+    assert.equal(confirmWithoutAck.props.disabled, true);
+    await confirmWithoutAck.props.onClick();
+    assert.equal(calls.length, 0);
+    findNode(tree, node => node.type === 'input' && node.props.type === 'checkbox').props.onChange({ target: { checked: true } });
+    tree = fixture.render();
+    const confirm = clickText(tree, 'Confirm 1 requests');
+    const first = confirm.props.onClick(), second = confirm.props.onClick();
+    assert.equal(calls.length, 1);
+    assert.equal(calls[0].payload.retry_uncertain_from, value.evaluation_id);
+    assert.equal(calls[0].payload.retry_failed_from, undefined);
+    assert.equal(calls[0].payload.sample_size, undefined);
+    assert.equal(calls[0].payload.confirmed, true);
+    assert.equal(calls[0].payload.acknowledge_duplicate_charge, true);
+    assert.notEqual(calls[0].payload.client_request_id, value.client_request_id);
+    assert.equal(calls[0].payload.api_key, provider === 'openrouter' ? 'fixture-openrouter-override' : undefined);
+    const journal = JSON.parse(storage.getItem('visiproof_evaluation_requests'));
+    assert.equal(journal[0].payload.retry_uncertain_from, value.evaluation_id);
+    assert.doesNotMatch(JSON.stringify(journal), /fixture-openrouter-override|fixture-reviewer|api_key/);
+    resolve({ evaluation_id: 'new-child', status: 'completed', summary: { ...value, evaluation_id: 'new-child' } });
+    await Promise.all([first, second]);
+    assert.equal(loadApi({ storage }).readEvaluationJournal().length, 0);
+  });
+}
+
+test('history uses persisted progress counts, active lease expiry and backend retry reservations', () => {
+  const value = checkpoint({ execution: { lease_active: true, lease_epoch: 2, lease_expires_at: 1800000000 }, resume_available: false,
+    failed_requests: 2, retryable_failed: 0, retryable_uncertain: 0, retry_children: ['reserved-child'] });
+  const html = renderToStaticMarkup(checkpointFixture(value).render()).replace(/<[^>]*>/g, ' ').replace(/\s+/g, ' ');
+  assert.match(html, /2 completed.*3 pending.*0 in flight.*1 uncertain/);
+  assert.match(html, /Worker lease active until.*resume is unavailable/);
+  assert.match(html, /Linked retries: reserved-child/);
+  assert.doesNotMatch(html, /Retry 2 failed requests|Retry 1 uncertain requests|Resume 3 pending requests/);
+});
+
+test('busy/stale resume failure shows explicit recovery guidance without automatic execution', async () => {
+  let calls = 0;
+  const value = checkpoint(), fixture = checkpointFixture(value, { api: { resumeEvaluation: async () => { calls++; throw new Error('Worker lease is active or ownership changed (HTTP 409).'); } } });
+  clickText(fixture.render(), 'Resume 3 pending requests').props.onClick({ currentTarget: null });
+  await clickText(fixture.render(), 'Confirm 3 requests').props.onClick();
+  assert.equal(calls, 1);
+  assert.match(fixture.state[6], /lease.*409.*Refresh history.*No automatic retry/);
+});
+
+test('an acknowledged initial request is removed, while an explicit separate evaluation gets a fresh ID', async () => {
+  const storage = memoryStorage(), calls = [], api = loadApi({ storage });
+  const original = api.persistEvaluationRequest({ run_id: 'run_one', client_request_id: 'old-unacknowledged', payload: { provider: 'mock', model_id: 'mock_vision_v1', sample_size: 2 } });
+  const fixture = evaluationFixture('mock_vision_v1', { storage, api: { fetchRunEvaluations: async () => [], startEvaluation: async (id, payload) => {
+    calls.push(payload); return { evaluation_id: 'separate-job', status: 'partial', summary: checkpoint() };
+  } } });
+  fixture.state[12] = api.readEvaluationJournal();
+  let tree = fixture.render();
+  assert.match(renderToStaticMarkup(findNode(tree, node => node.type === 'button' && node.props.type === 'submit')), /Start separate new evaluation/);
+  await findNode(tree, node => node.type === 'form').props.onSubmit({ preventDefault() {} });
+  assert.equal(calls.length, 1);
+  assert.notEqual(calls[0].client_request_id, original.client_request_id);
+  assert.equal(api.readEvaluationJournal().length, 1);
+  assert.equal(api.readEvaluationJournal()[0].client_request_id, original.client_request_id);
+});
+
+test('retry recovery derives an explicit count from the verified parent, without adding forbidden sample_size', async () => {
+  const storage = memoryStorage(), api = loadApi({ storage });
+  api.persistEvaluationRequest({ run_id: 'run_one', client_request_id: 'lost-retry', payload: { provider: 'mock', model_id: 'mock_vision_v1', retry_failed_from: 'parent', expected_retry_count: 2 } });
+  const calls = [], effects = [];
+  const fixture = evaluationFixture('mock_vision_v1', { storage, effects, api: {
+    fetchEvaluationRequest: async () => { throw Object.assign(new Error('Not found'), { status: 404 }); },
+    fetchEvaluationDetails: async () => checkpoint({ evaluation_id: 'parent', retryable_failed: 2 }),
+    fetchRunEvaluations: async () => [], startEvaluation: async (id, payload) => { calls.push(payload); return { evaluation_id: 'retry-child', status: 'partial', summary: checkpoint() }; },
+  } });
+  fixture.render(); effects[5]();
+  await clickText(fixture.render(), 'Recover same request').props.onClick({ currentTarget: null });
+  const tree = fixture.render();
+  assert.match(renderToStaticMarkup(findNode(tree, node => node.type === 'dialog')), /Send 2 requests/);
+  await confirmEvaluation(tree).props.onClick();
+  assert.equal(calls.length, 1);
+  assert.equal(calls[0].client_request_id, 'lost-retry');
+  assert.equal(calls[0].retry_failed_from, 'parent');
+  assert.equal(calls[0].expected_retry_count, 2);
+  assert.equal(calls[0].sample_size, undefined);
+});
+
+for (const status of ['pending', 'running', 'interrupted']) {
+  test(`a ${status} durable result keeps its LIVE provenance but cannot enter comparisons or leaderboards`, () => {
+    const value = checkpoint({ status, model_id: 'gpt-6-luna', provider_id: 'openai', is_mock: false, evaluation_mode: 'live' });
+    const api = loadMetrics();
+    assert.equal(api.evaluationMode(value), 'LIVE');
+    assert.equal(api.liveEvaluations([value]).length, 0);
+    const html = renderResults(value).replace(/<[^>]*>/g, ' ').replace(/\s+/g, ' ');
+    assert.match(html, new RegExp(`Evaluation status: ${status}`));
+    assert.match(html, /2 completed.*3 pending.*0 in flight.*1 uncertain/);
+    assert.match(html, /scores cover committed responses only.*excluded from live comparisons/);
+  });
+}
+
+test('terminal durable results and historical live results retain comparison eligibility', () => {
+  const metrics = loadMetrics(), live = { ...evaluation, model_id: 'gpt-6-luna', provider_id: 'openai', is_mock: false, evaluation_mode: 'live' };
+  assert.equal(metrics.liveEvaluations([live, checkpoint({ ...live, checkpoint_version: 1, status: 'completed' }), checkpoint({ ...live, checkpoint_version: 1, status: 'partial' })]).length, 3);
+});
+
+test('a changed retry count after confirmation gets one 409, retains the captured count and ID, and never silently retries', async () => {
+  const value = checkpoint(), storage = memoryStorage(), calls = [];
+  const fixture = checkpointFixture(value, { storage, api: { startEvaluation: async (id, payload) => {
+    calls.push(payload); throw new Error('Retry selection count changed (HTTP 409).');
+  } } });
+  clickText(fixture.render(), 'Retry 1 uncertain requests').props.onClick({ currentTarget: null });
+  let tree = fixture.render();
+  findNode(tree, node => node.type === 'input' && node.props.type === 'checkbox').props.onChange({ target: { checked: true } });
+  await clickText(fixture.render(), 'Confirm 1 requests').props.onClick();
+  assert.equal(calls.length, 1);
+  assert.equal(calls[0].expected_retry_count, 1);
+  const saved = loadApi({ storage }).readEvaluationJournal();
+  assert.equal(saved.length, 1);
+  assert.equal(saved[0].client_request_id, calls[0].client_request_id);
+  assert.equal(saved[0].payload.expected_retry_count, 1);
+  assert.match(fixture.state[6], /count changed.*409.*No automatic retry/);
+});
+
+test('saved retry recreation rejects a changed parent count without changing its journal or sending a POST', async () => {
+  const storage = memoryStorage(), api = loadApi({ storage }), effects = [];
+  api.persistEvaluationRequest({ run_id: 'run_one', client_request_id: 'bound-count', payload: { model_id: 'mock_vision_v1', provider: 'mock', retry_failed_from: 'parent', expected_retry_count: 1 } });
+  const original = storage.getItem('visiproof_evaluation_requests');
+  let posts = 0;
+  const fixture = evaluationFixture('mock_vision_v1', { storage, effects, api: {
+    fetchEvaluationRequest: async () => { throw Object.assign(new Error('Not found'), { status: 404 }); },
+    fetchEvaluationDetails: async () => checkpoint({ evaluation_id: 'parent', retryable_failed: 2 }),
+    startEvaluation: async () => { posts++; },
+  } });
+  fixture.render(); effects[5]();
+  await clickText(fixture.render(), 'Recover same request').props.onClick({ currentTarget: null });
+  assert.equal(posts, 0);
+  assert.equal(storage.getItem('visiproof_evaluation_requests'), original);
+  assert.match(fixture.state[6], /saved retry count no longer matches.*ID and payload are retained/);
+  assert.equal(findNode(fixture.render(), node => node.type === 'dialog'), null);
+});
+
+test('the actual API recovery transport uses read-only lookup, explicit resume body, and one HTTP attempt on conflict', async () => {
+  const calls = [];
+  const api = loadApi({ fetch: async (url, init) => {
+    calls.push({ url, init });
+    if (url.includes('/evaluation-requests/')) return { ok: false, status: 404, json: async () => ({ detail: 'Request not found' }) };
+    return { ok: false, status: 409, json: async () => ({ detail: 'Active worker lease' }) };
+  } });
+  await assert.rejects(api.fetchEvaluationRequest('a:b'), error => error.status === 404 && error.message === 'Request not found');
+  assert.equal(calls[0].url, '/api/v1/evaluation-requests/a%3Ab');
+  assert.equal(calls[0].init, undefined);
+  await assert.rejects(api.resumeEvaluation('eval_one', { confirmed: true }, 'fixture-reviewer'), /Active worker lease/);
+  assert.equal(calls.length, 2);
+  assert.equal(calls[1].url, '/api/v1/evaluations/eval_one/resume');
+  assert.equal(calls[1].init.method, 'POST');
+  assert.equal(calls[1].init.headers['X-Reviewer-Key'], 'fixture-reviewer');
+  assert.deepEqual(JSON.parse(calls[1].init.body), { confirmed: true });
+});
+
+test('malformed journals and a duplicate ID bound to different intents fail closed', () => {
+  const storage = memoryStorage(), api = loadApi({ storage });
+  storage.setItem('visiproof_evaluation_requests', JSON.stringify([
+    { run_id: 'run_one', client_request_id: 'same', payload: { provider: 'mock', model_id: 'mock_vision_v1', sample_size: 1 } },
+    { run_id: 'run_one', client_request_id: 'same', payload: { provider: 'mock', model_id: 'mock_vision_v1', sample_size: 2 } },
+  ]));
+  assert.throws(() => api.readEvaluationJournal(), /one request ID to different payloads/);
+  storage.setItem('visiproof_evaluation_requests', '{}');
+  assert.throws(() => api.readEvaluationJournal(), /journal is invalid/);
+});
+
+test('a lost uncertain-child response restores its charge acknowledgment requirement before any resubmission', async () => {
+  const storage = memoryStorage(), api = loadApi({ storage }), effects = [];
+  api.persistEvaluationRequest({ run_id: 'run_one', client_request_id: 'lost-uncertain', payload: { provider: 'mock', model_id: 'mock_vision_v1', retry_uncertain_from: 'parent', expected_retry_count: 1, confirmed: true, acknowledge_duplicate_charge: true } });
+  let calls = 0;
+  const fixture = evaluationFixture('mock_vision_v1', { storage, effects, api: {
+    fetchEvaluationRequest: async () => { throw Object.assign(new Error('Not found'), { status: 404 }); },
+    fetchEvaluationDetails: async () => checkpoint({ evaluation_id: 'parent' }), startEvaluation: async () => { calls++; },
+  } });
+  fixture.render(); effects[5]();
+  await clickText(fixture.render(), 'Recover same request').props.onClick({ currentTarget: null });
+  const tree = fixture.render(), confirm = clickText(tree, 'Confirm 1 requests');
+  assert.equal(confirm.props.disabled, true);
+  await confirm.props.onClick();
+  assert.equal(calls, 0);
+  assert.match(renderToStaticMarkup(findNode(tree, node => node.type === 'dialog')), /duplicate provider charges/);
 });

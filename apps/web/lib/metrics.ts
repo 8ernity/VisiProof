@@ -29,5 +29,6 @@ export function evaluationMode(evaluation: EvaluationSummary): "SIMULATED" | "LI
 }
 
 export function liveEvaluations(evaluations: EvaluationSummary[]) {
-  return evaluations.filter(evaluation => evaluationMode(evaluation) === "LIVE");
+  return evaluations.filter(evaluation => evaluationMode(evaluation) === "LIVE" &&
+    (!evaluation.checkpoint_version || ["completed", "partial"].includes(evaluation.status)));
 }

@@ -6,6 +6,8 @@ VisiProof AI is an end-to-end benchmark factory and evaluation platform for synt
 
 Current MVP verification (2026-11-24, `Talukdar`): [report](docs/mvp_verification_report.md), [seven-defect audit](docs/post_integration_audit.md), and [20-task live evaluation plan](docs/live_evaluation_plan.md). Public exports remain public during reviewer sessions; statistics come from persisted records. Mock evaluation is explicitly SIMULATED. OpenRouter and direct OpenAI are separately integrated; live execution requires credentials and project-owner approval. This is a controlled synthetic benchmark, not an industrial inspection certification.
 
+Durable evaluation recovery: [design and state transitions](docs/durable_checkpoint_design.md), [verification evidence](docs/durable_checkpoint_report.md), and [API contract](docs/API.md). Completed task results survive interruption. Pending work requires explicit resume; uncertain requests require a separate acknowledged retry because the provider may already have processed them. Keep the same client request ID after a lost response; the browser saves credential-free intent in session storage before submission. No real model evaluation is authorized by this implementation.
+
 To support parallel hackathon collaboration across our three team members, the repository is partitioned into clear ownership domains:
 - **Member 1 (Core Platform & AI Evaluation):** Preserved & Operational backend, SQLite database, run orchestration, dataset exports, and multimodal model evaluators.
 - **Member 2 (Computer Vision & Benchmark Engineering):** Implemented CPU defect synthesis, four surfaces, five question categories across L1–L5, independent validation and adapters. See [verification evidence](FINAL_VERIFICATION_REPORT.md).

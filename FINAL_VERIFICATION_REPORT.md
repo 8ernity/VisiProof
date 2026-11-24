@@ -1,5 +1,7 @@
 # VisiProof AI — Member 2 Final Verification Report
 
+**Durable checkpointing addendum (2026-11-24, Talukdar):** Current implementation, independent crash-recovery evidence and final regression results are recorded in [the checkpoint verification report](docs/durable_checkpoint_report.md). This preserves the historical reports below. No commit, push or paid provider call is authorized for this change.
+
 **Later frontend/backend test addendum:** At committed revision `8173277` on `Talukdar`, a fresh run passed 359 backend tests, the frontend production build and 46 live HTTP assertions. Real browser checks also found unresolved analytics, export-labeling, overlay, storage-configuration and UI defects. See [the detailed frontend/backend testing report](docs/FRONTEND_BACKEND_TEST_REPORT.md). The earlier Member 2 approval below does not certify these broader frontend behaviors. No application source fixes were made during that testing session.
 
 Verification date: 2026-11-23, Asia/Calcutta. Starting and final HEAD: `32a19b9604678fa0b37855b5be28c0fabb21e64b`.
