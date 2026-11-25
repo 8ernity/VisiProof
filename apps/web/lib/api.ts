@@ -78,7 +78,7 @@ type JournalStorage = Pick<Storage, "getItem" | "setItem">;
 
 // Copy only execution intent. Credentials must never enter the recovery journal.
 function evaluationIntent(input: EvaluationIntent): EvaluationIntent {
-  if (!input || !["mock", "openrouter", "openai"].includes(input.provider) || typeof input.model_id !== "string" || !input.model_id) throw new Error("Invalid saved evaluation request.");
+  if (!input || !["mock", "openrouter", "openai", "groq"].includes(input.provider) || typeof input.model_id !== "string" || !input.model_id) throw new Error("Invalid saved evaluation request.");
   const result: EvaluationIntent = { model_id: input.model_id, provider: input.provider };
   if (input.sample_size !== undefined) {
     if (!Number.isInteger(input.sample_size) || input.sample_size < 1 || input.sample_size > 100) throw new Error("Invalid saved evaluation sample size.");

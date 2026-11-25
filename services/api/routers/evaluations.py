@@ -11,7 +11,7 @@ from fastapi import APIRouter, Header, HTTPException
 from pydantic import BaseModel, ConfigDict, Field
 
 from packages.benchmark.evaluator import (BaseVisionProvider, DEFAULT_MODEL_IDS, MockVisionProvider,
-    MultimodalEvaluator, OpenAIVisionProvider, OpenRouterVisionProvider, task_request_provenance)
+    MultimodalEvaluator, OpenAIVisionProvider, OpenRouterVisionProvider, GroqVisionProvider, task_request_provenance)
 from packages.benchmark.evaluation_runner import (CheckpointEvaluationRunner, build_checkpoint_plan, validate_checkpoint_inputs)
 from packages.benchmark.schemas import EvaluationSummary, TaskRecord, public_task_set_sha256
 from packages.benchmark.storage import BenchmarkStorage, EvaluationConflict
@@ -56,9 +56,10 @@ def request_fingerprint(run_id: str, request: EvaluationRequest, provider_id: st
 def initialized_provider(provider_id: str, model_id: str, api_key: Optional[str], reviewer_key, authorization) -> BaseVisionProvider:
     if provider_id == "mock":
         return MockVisionProvider()
-    if provider_id not in {"openrouter", "openai"}:
-        raise HTTPException(status_code=400, detail="Unsupported provider. Use 'mock', 'openrouter', or 'openai'.")
-    provider_class = OpenRouterVisionProvider if provider_id == "openrouter" else OpenAIVisionProvider
+    provider_classes = {"openrouter": OpenRouterVisionProvider, "openai": OpenAIVisionProvider, "groq": GroqVisionProvider}
+    if provider_id not in provider_classes:
+        raise HTTPException(status_code=400, detail="Unsupported provider. Use 'mock', 'openrouter', 'openai', or 'groq'.")
+    provider_class = provider_classes[provider_id]
     if not api_key:
         if not check_reviewer_credentials(reviewer_key, authorization):
             raise HTTPException(status_code=403, detail=f"Reviewer authorization required to use server-funded {provider_class.provider_name} API credentials. "
@@ -145,7 +146,7 @@ async def create_evaluation(run_id: str, request: EvaluationRequest,
     x_reviewer_key: Optional[str] = Header(None, alias="X-Reviewer-Key"), authorization: Optional[str] = Header(None, alias="Authorization")):
     provider_id = request.provider.lower()
     if provider_id not in DEFAULT_MODEL_IDS:
-        raise HTTPException(status_code=400, detail="Unsupported provider. Use 'mock', 'openrouter', or 'openai'.")
+        raise HTTPException(status_code=400, detail="Unsupported provider. Use 'mock', 'openrouter', 'openai', or 'groq'.")
     model_id = request.model_id or DEFAULT_MODEL_IDS[provider_id]
     if request.retry_failed_from and request.retry_uncertain_from:
         raise HTTPException(status_code=400, detail="Choose either failed or uncertain retry, not both.")

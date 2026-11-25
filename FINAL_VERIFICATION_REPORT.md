@@ -1,5 +1,7 @@
 # VisiProof AI — Member 2 Final Verification Report
 
+**Groq Free-plan addendum (2026-11-24):** A real one-image evaluation completed using Qwen 3.8 27B, with one scored incorrect answer preserved. A subsequent five-distinct-image evaluation completed with 1/5 correct, five saved responses and no request failures or retries. Groq integration passes 593 backend tests,112 frontend tests and the production build. Generation, validation, scoring and checkpoint algorithms are unchanged. See [the executed report](docs/groq_free_test_report.md).
+
 **Durable checkpointing addendum (2026-11-24, Talukdar):** Current implementation, independent crash-recovery evidence and final regression results are recorded in [the checkpoint verification report](docs/durable_checkpoint_report.md). This preserves the historical reports below. No commit, push or paid provider call is authorized for this change.
 
 **Later frontend/backend test addendum:** At committed revision `8173277` on `Talukdar`, a fresh run passed 359 backend tests, the frontend production build and 46 live HTTP assertions. Real browser checks also found unresolved analytics, export-labeling, overlay, storage-configuration and UI defects. See [the detailed frontend/backend testing report](docs/FRONTEND_BACKEND_TEST_REPORT.md). The earlier Member 2 approval below does not certify these broader frontend behaviors. No application source fixes were made during that testing session.

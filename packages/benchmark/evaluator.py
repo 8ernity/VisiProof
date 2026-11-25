@@ -28,7 +28,8 @@ from .schemas import (
     public_task_set_sha256,
 )
 
-DEFAULT_MODEL_IDS = {"mock": "mock_vision_v1", "openrouter": "google/gemini-2.5-flash", "openai": "gpt-6-luna"}
+DEFAULT_MODEL_IDS = {"mock": "mock_vision_v1", "openrouter": "google/gemini-2.5-flash", "openai": "gpt-6-luna",
+                     "groq": "qwen/qwen3.8-27b"}
 
 
 def vision_prompt(question: str) -> str:
@@ -126,7 +127,7 @@ class MockVisionProvider(BaseVisionProvider):
 
 
 class _ChatCompletionsVisionProvider(BaseVisionProvider):
-    """Shared public message and response handling for the two fixed HTTP transports."""
+    """Shared public message and response handling for fixed provider HTTP transports."""
 
     def __init__(self, model_id: str, api_key: Optional[str] = None, timeout_s: float = 30.0, max_retries: int = 1):
         self.model_id = model_id
@@ -229,6 +230,19 @@ class OpenAIVisionProvider(_ChatCompletionsVisionProvider):
 
     def request_parameters(self) -> Dict[str, Any]:
         return {"max_completion_tokens": 300, "reasoning_effort": "none"}
+
+
+class GroqVisionProvider(_ChatCompletionsVisionProvider):
+    """Direct Groq vision transport; account plan determines billing and limits."""
+
+    provider_id = "groq"
+    provider_name = "Groq"
+    api_key_env = "GROQ_API_KEY"
+    endpoint = "https://api.groq.com/openai/v1/chat/completions"
+
+    def request_parameters(self) -> Dict[str, Any]:
+        return {"max_completion_tokens": 300, "reasoning_effort": "none", "temperature": 0.0,
+                "service_tier": "on_demand"}
 
 
 def normalize_text(text: str) -> str:

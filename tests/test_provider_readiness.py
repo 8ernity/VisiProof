@@ -17,6 +17,7 @@ from packages.benchmark.storage import BenchmarkStorage
 PROVIDERS = {
     "openai": ("OpenAIVisionProvider", "https://api.openai.com/v1/chat/completions", "gpt-6-luna", "OPENAI_API_KEY"),
     "openrouter": ("OpenRouterVisionProvider", "https://openrouter.ai/api/v1/chat/completions", "google/gemini-2.5-flash", "OPENROUTER_API_KEY"),
+    "groq": ("GroqVisionProvider", "https://api.groq.com/openai/v1/chat/completions", "qwen/qwen3.8-27b", "GROQ_API_KEY"),
 }
 PRIVATE_CANARY = "private-oracle-canary-f83d"
 
@@ -47,6 +48,7 @@ def offline_http(monkeypatch):
     monkeypatch.setattr(httpx, "AsyncClient", OfflineClient)
     monkeypatch.setenv("OPENAI_API_KEY", "")
     monkeypatch.setenv("OPENROUTER_API_KEY", "")
+    monkeypatch.setenv("GROQ_API_KEY", "")
     return state
 
 
@@ -88,7 +90,7 @@ def test_independent_providers_send_identical_public_content_with_separate_crede
         summary, results = evaluate(provider_id, public_scene, key=f"fixture-{provider_id}-credential")
         summaries.append(summary)
         predictions.append(results[0])
-    assert len(offline_http["calls"]) == 2
+    assert len(offline_http["calls"]) == len(PROVIDERS)
     run_dir, task, _ = public_scene
     messages = []
     for provider_id, call, prediction in zip(PROVIDERS, offline_http["calls"], predictions):
@@ -112,10 +114,15 @@ def test_independent_providers_send_identical_public_content_with_separate_crede
             assert payload["max_completion_tokens"] == 300 and payload["reasoning_effort"] == "none"
             assert "temperature" not in payload and "max_tokens" not in payload
             assert "provider" not in payload
-        else:
+        elif provider_id == "openrouter":
             assert payload["max_tokens"] == 300 and payload["temperature"] == 0
             assert payload["provider"]["allow_fallbacks"] is False
-    assert messages[0] == messages[1]
+        else:
+            assert payload["max_completion_tokens"] == 300 and payload["reasoning_effort"] == "none"
+            assert payload["temperature"] == 0 and payload["service_tier"] == "on_demand"
+            assert "provider" not in payload and "max_tokens" not in payload
+            assert "HTTP-Referer" not in call["headers"] and "X-Title" not in call["headers"]
+    assert all(message == messages[0] for message in messages)
     assert all(summary.correct_count == summary.successful_requests == 1 for summary in summaries)
 
 
@@ -291,7 +298,7 @@ def test_authorized_server_request_uses_only_its_provider_credential(readiness_a
     assert offline_http["calls"][0]["headers"]["Authorization"] == f"Bearer configured-{provider_id}-secret"
 
 
-@pytest.mark.parametrize("configured_provider", [None, "openai", "openrouter"])
+@pytest.mark.parametrize("configured_provider", [None, *PROVIDERS])
 def test_health_reports_configuration_only_and_never_credentials(readiness_api, offline_http, monkeypatch, configured_provider):
     client, _ = readiness_api
     if configured_provider:

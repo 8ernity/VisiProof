@@ -96,11 +96,12 @@ MAX_TASKS_PER_RUN=100
 REVIEWER_API_KEY=REPLACE_WITH_STRONG_RANDOM_SECRET
 OPENROUTER_API_KEY=
 OPENAI_API_KEY=
+GROQ_API_KEY=
 VISIPROOF_ENABLE_LEGACY_FAMILIES=false
 VISIPROOF_USE_DEFECTLIB=false
 ```
 
-The API now honors `DB_PATH` and `DATA_DIR`; use absolute paths to isolate environments. Reviewer and provider credentials are separate. `OPENAI_API_KEY` configures direct OpenAI; `OPENROUTER_API_KEY` configures OpenRouter. The browser's OpenRouter override is never reused for OpenAI. Health reports whether each provider is configured, without testing availability or spending credits. Never place keys in `NEXT_PUBLIC_` variables, URL parameters or checked-in code. Live calls require deliberate confirmation and project-owner authorization; offline mock scores are SIMULATED.
+The API honors `DB_PATH` and `DATA_DIR`; use absolute paths to isolate environments. Reviewer and provider credentials are separate. `OPENAI_API_KEY` configures direct OpenAI; `OPENROUTER_API_KEY` configures OpenRouter; `GROQ_API_KEY` configures direct Groq vision (`qwen/qwen3.8-27b`). The browser's OpenRouter override is never reused for OpenAI or Groq; these UI options require reviewer-authorized server credentials. Health reports configuration only. Never place keys in `NEXT_PUBLIC_` variables, URL parameters or checked-in code. Live calls require deliberate confirmation and owner authorization. Groq free testing requires a Free-plan account; the same model on a paid account can be billed. See [the actual one-image Groq test](groq_free_test_report.md).
 
 ## 5. Smallest new smoke test
 

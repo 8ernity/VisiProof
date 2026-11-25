@@ -30,7 +30,7 @@ def evaluation_mode(is_mock: Optional[bool], provider_id: str, successful_reques
     """Only label proven real-provider successes as live evidence."""
     if is_mock is True:
         return "simulated"
-    if is_mock is False and provider_id in {"openrouter", "openai"} and successful_requests > 0:
+    if is_mock is False and provider_id in {"openrouter", "openai", "groq"} and successful_requests > 0:
         return "live"
     return "unverified"
 

@@ -49,7 +49,7 @@ interface EvaluationViewProps {
 interface ModelOption {
   id: string;
   name: string;
-  provider: "mock" | "openrouter" | "openai";
+  provider: "mock" | "openrouter" | "openai" | "groq";
   description: string;
   badge: string;
   tagline: string;
@@ -65,6 +65,14 @@ type CheckpointAction = { kind: "resume"; evaluation: EvaluationSummary } | { ki
   | { kind: "recover"; request: StoredEvaluationRequest; requestCount: number };
 
 const AVAILABLE_MODELS: ModelOption[] = [
+  {
+    id: "qwen/qwen3.8-27b",
+    name: "Qwen 3.8 27B",
+    provider: "groq",
+    description: "Vision evaluation through Groq. Free plan limits apply on a Free account; paid accounts are billed. Requires reviewer authorization and a server-configured Groq key.",
+    badge: "Groq",
+    tagline: "Live provider",
+  },
   {
     id: "mock_vision_v1",
     name: "Mock Vision Evaluator",
@@ -193,6 +201,7 @@ export default function EvaluationView({
   }, [selectedRunId]);
 
   const authorizationError = (provider: ModelOption["provider"]) => {
+    if (provider === "groq" && !reviewerKey) return "Groq requires reviewer authorization and a server-configured Groq key. The OpenRouter override cannot be used for Groq.";
     if (provider === "openai" && !reviewerKey) return "Direct OpenAI requires reviewer authorization and a server-configured OpenAI key. The OpenRouter override cannot be used for OpenAI.";
     if (provider === "openrouter" && !localApiKey && !reviewerKey) return "OpenRouter requires an OpenRouter API key override or reviewer authorization for server credentials.";
     return null;
@@ -273,7 +282,7 @@ export default function EvaluationView({
   };
 
   const handleRetry = async () => {
-    if (!retryTarget || retryTarget.run_id !== selectedRunId || retryTarget.run_id !== activeRun.current || isRunning || requestInFlight.current || !["mock", "openrouter", "openai"].includes(retryTarget.provider_id || "")) return;
+    if (!retryTarget || retryTarget.run_id !== selectedRunId || retryTarget.run_id !== activeRun.current || isRunning || requestInFlight.current || !["mock", "openrouter", "openai", "groq"].includes(retryTarget.provider_id || "")) return;
     const error = authorizationError(retryTarget.provider_id as ModelOption["provider"]);
     if (error) {
       setEvalError(error);
@@ -342,7 +351,7 @@ export default function EvaluationView({
     if (!action || requestInFlight.current || isRunning) return;
     const runId = action.kind === "recover" ? action.request.run_id : action.evaluation.run_id;
     const provider = action.kind === "recover" ? action.request.payload.provider : action.evaluation.provider_id;
-    if (runId !== selectedRunId || runId !== activeRun.current || !["mock", "openrouter", "openai"].includes(provider || "")) return;
+    if (runId !== selectedRunId || runId !== activeRun.current || !["mock", "openrouter", "openai", "groq"].includes(provider || "")) return;
     const requiresAcknowledgment = action.kind === "uncertain" || (action.kind === "recover" && !!action.request.payload.retry_uncertain_from);
     if (requiresAcknowledgment && !duplicateChargeAcknowledged) return;
     const error = authorizationError(provider as ModelOption["provider"]);
@@ -568,7 +577,9 @@ export default function EvaluationView({
           </div>
         </div>
         <p className="text-[11px] text-[#6E6E7A] dark:text-[#A1A1B3]">
-          {selectedModel?.provider === "openai"
+          {selectedModel?.provider === "groq"
+            ? "Groq uses its own server key and reviewer authorization. Confirm your account is on the Free plan for free testing; paid-plan usage is billed. Your OpenRouter override is never sent to Groq."
+            : selectedModel?.provider === "openai"
             ? "Direct OpenAI uses only the server's OpenAI key and requires reviewer authorization. Your OpenRouter override is never sent to OpenAI."
             : selectedModel?.provider === "openrouter"
               ? "OpenRouter uses your session override, or its server key with reviewer authorization. Provider charges may apply."
@@ -695,7 +706,7 @@ export default function EvaluationView({
                         <span>Insights</span>
                         <ChevronRight className="w-3 h-3" />
                       </button>
-                      {failedRetryCount(ev) > 0 && ["mock", "openrouter", "openai"].includes(ev.provider_id || "") && <button
+                      {failedRetryCount(ev) > 0 && ["mock", "openrouter", "openai", "groq"].includes(ev.provider_id || "") && <button
                         type="button" disabled={isRunning || ev.execution?.lease_active} className="btn-pill-light text-[11px] py-1 px-3 mt-1 disabled:opacity-50"
                         onClick={(event) => { retryTriggerRef.current = event.currentTarget; cancelConfirmation(); setRetryTarget(ev); }}>
                         Retry {failedRetryCount(ev)} failed requests

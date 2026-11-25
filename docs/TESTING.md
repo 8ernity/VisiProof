@@ -1,6 +1,8 @@
 # Testing and Verification Plan — VisiProof AI
 **Current MVP verification: 2026-11-24**
 
+Latest Groq integration verification: **593 backend tests,112 frontend tests and the production build pass**. One owner-authorized Free-plan image request completed through Groq, with its real incorrect result retained. See [the test report](groq_free_test_report.md). The checkpoint-only counts below describe the preceding revision.
+
 The durable-checkpoint working tree passes570backend tests (270.98s),105frontend tests (11.78s) and the production build. The full backend run includes20original CV-file tests and26TRACE/shared integration tests, with zero failures or skips. See [current recovery evidence](durable_checkpoint_report.md). The earlier502backend/79frontend results in [the MVP report](mvp_verification_report.md) and359-test Member2 result below are historical.
 
 Current regression files: `test_post_integration_backend.py` (63), `test_post_integration_exports.py` (19), `test_mvp_integration.py` (13), `test_provider_readiness.py` (48). Together they add143Python cases without changing the original CV acceptance assertions. Frontend `npm test` executes actual TSX render/handler/effect fixtures using the installed TypeScript/React and Node's test runner; critical production flows are separately verified in a real browser. No new test framework dependency was added.

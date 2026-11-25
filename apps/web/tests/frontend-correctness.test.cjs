@@ -484,6 +484,7 @@ test('evaluation elapsed status advances with actual clock time and cleans up it
 });
 
 const liveModels = [
+  { provider: 'groq', model: 'qwen/qwen3.8-27b' },
   { provider: 'openrouter', model: 'google/gemini-2.5-flash' },
   { provider: 'openai', model: 'gpt-6-luna' },
 ];
@@ -498,11 +499,11 @@ function confirmEvaluation(tree) {
   return findNode(tree, node => node.type === 'button' && React.Children.toArray(node.props.children).join('') === 'Confirm 2 requests');
 }
 
-test('evaluation offers exactly mock, OpenRouter Gemini and direct OpenAI with neutral availability copy', () => {
+test('evaluation offers mock, Groq vision, OpenRouter Gemini and direct OpenAI with neutral availability copy', () => {
   const fixture = evaluationFixture('mock_vision_v1');
   const tree = fixture.render();
   const choices = [];
-  for (const id of ['mock_vision_v1', 'google/gemini-2.5-flash', 'gpt-6-luna']) {
+  for (const id of ['mock_vision_v1', 'google/gemini-2.5-flash', 'gpt-6-luna', 'qwen/qwen3.8-27b']) {
     const option = findNode(tree, node => node.type === 'button' && node.props['aria-pressed'] !== undefined && renderToStaticMarkup(node).includes(id));
     assert.ok(option, id);
     choices.push(option);
@@ -510,7 +511,7 @@ test('evaluation offers exactly mock, OpenRouter Gemini and direct OpenAI with n
   choices[2].props.onClick();
   assert.equal(fixture.state[0], 'gpt-6-luna');
   const html = renderToStaticMarkup(tree);
-  assert.match(html, /3 evaluation options/);
+  assert.match(html, /4 evaluation options/);
   assert.doesNotMatch(html, /Models Ready|GPT-4o|Claude|SOTA|Frontier Vision|gemini-pro-1\.5/);
 });
 
@@ -617,6 +618,27 @@ test('a proven direct OpenAI result is live and eligible for live comparisons', 
   assert.equal(metrics.evaluationMode(live), 'LIVE');
   assert.equal(metrics.liveEvaluations([evaluation, live]).length, 1);
   assert.match(renderResults(live), /LIVE.*Provider:.*openai/);
+});
+
+test('an OpenRouter override cannot authorize Groq or fund its failed retry', async () => {
+  let calls = 0;
+  const fixture = evaluationFixture('qwen/qwen3.8-27b', { props: { reviewerKey: '' }, api: { startEvaluation: async () => { calls++; } } });
+  await findNode(fixture.render(), node => node.type === 'form').props.onSubmit({ preventDefault() {} });
+  assert.equal(fixture.state[11], null);
+  assert.match(fixture.state[6], /Groq requires reviewer authorization/);
+  fixture.state[9] = { ...evaluation, provider_id: 'groq', model_id: 'qwen/qwen3.8-27b', failed_requests: 2 };
+  await confirmEvaluation(fixture.render()).props.onClick();
+  assert.equal(calls, 0);
+  assert.match(fixture.state[6], /OpenRouter override cannot be used for Groq/);
+});
+
+test('a completed proven Groq vision result is live, while interrupted Groq work stays out of comparisons', () => {
+  const live = { ...evaluation, provider_id: 'groq', model_id: 'qwen/qwen3.8-27b', is_mock: false, evaluation_mode: 'live', checkpoint_version: 1 };
+  const metrics = loadMetrics();
+  assert.equal(metrics.evaluationMode(live), 'LIVE');
+  assert.equal(metrics.liveEvaluations([live]).length, 1);
+  assert.equal(metrics.liveEvaluations([{ ...live, status: 'interrupted' }]).length, 0);
+  assert.match(renderResults(live), /LIVE.*Provider:.*groq/);
 });
 
 test('settings describes only an OpenRouter override and separate server OpenAI credentials', () => {
@@ -734,11 +756,11 @@ test('read-only saved-ID lookup acknowledges an existing interrupted job with ze
   assert.equal(fixture.state[10].evaluation_id, existing.evaluation_id);
 });
 
-for (const provider of ['openrouter', 'openai']) {
+for (const provider of ['openrouter', 'openai', 'groq']) {
   test(`${provider} resume requires consent, is single-flight and sends only confirmed plus its own credential`, async () => {
     let resolve;
     const calls = [], response = new Promise(done => { resolve = done; });
-    const value = checkpoint({ provider_id: provider, model_id: provider === 'openai' ? 'gpt-6-luna' : 'google/gemini-2.5-flash', is_mock: false });
+    const value = checkpoint({ provider_id: provider, model_id: provider === 'groq' ? 'qwen/qwen3.8-27b' : provider === 'openai' ? 'gpt-6-luna' : 'google/gemini-2.5-flash', is_mock: false });
     const fixture = checkpointFixture(value, { api: { resumeEvaluation: (id, payload, reviewer) => { calls.push({ id, payload, reviewer }); return response; } } });
     clickText(fixture.render(), 'Resume 3 pending requests').props.onClick({ currentTarget: null });
     let tree = fixture.render();
@@ -778,11 +800,11 @@ for (const counts of [
   });
 }
 
-for (const provider of ['mock', 'openrouter', 'openai']) {
+for (const provider of ['mock', 'openrouter', 'openai', 'groq']) {
   test(`${provider} uncertain retry requires separate consent and duplicate-charge acknowledgment, then creates one linked child`, async () => {
     let resolve;
     const calls = [], storage = memoryStorage(), response = new Promise(done => { resolve = done; });
-    const value = checkpoint({ provider_id: provider, model_id: provider === 'openai' ? 'gpt-6-luna' : provider === 'openrouter' ? 'google/gemini-2.5-flash' : 'mock_vision_v1', is_mock: provider === 'mock', resume_available: false });
+    const value = checkpoint({ provider_id: provider, model_id: provider === 'groq' ? 'qwen/qwen3.8-27b' : provider === 'openai' ? 'gpt-6-luna' : provider === 'openrouter' ? 'google/gemini-2.5-flash' : 'mock_vision_v1', is_mock: provider === 'mock', resume_available: false });
     const fixture = checkpointFixture(value, { storage, api: { startEvaluation: (id, payload) => { calls.push({ id, payload }); return response; } } });
     clickText(fixture.render(), 'Retry 1 uncertain requests').props.onClick({ currentTarget: null });
     let tree = fixture.render();
