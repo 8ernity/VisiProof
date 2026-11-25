@@ -20,6 +20,7 @@ const REVIEWER_KEY_STORAGE = "visiproof_reviewer_key";
 const API_KEY_STORAGE = "visiproof_openrouter_key";
 const FORMAT_STORAGE = "visiproof_default_format";
 const THEME_STORAGE = "visiproof_theme";
+const RUN_STORAGE = "visiproof_selected_run";
 
 export default function MainPage() {
   const [activeView, setActiveView] = useState<NavViewId>("dashboard");
@@ -148,8 +149,17 @@ export default function MainPage() {
       if (storedFormat === "jsonl" || storedFormat === "parquet") {
         setDefaultFormat(storedFormat);
       }
+      const storedRun = sessionStorage.getItem(RUN_STORAGE);
+      if (storedRun) setSelectedRunId(storedRun);
     } catch {}
   }, []);
+
+  useEffect(() => {
+    setActiveEvaluationId(null);
+    if (selectedRunId) {
+      try { sessionStorage.setItem(RUN_STORAGE, selectedRunId); } catch {}
+    }
+  }, [selectedRunId]);
 
   const handleUpdateReviewerKey = useCallback((key: string) => {
     setReviewerKey(key);
@@ -194,13 +204,9 @@ export default function MainPage() {
     try {
       const list = await fetchRuns();
       setRuns(list);
-      if (list.length > 0) {
-        setSelectedRunId((prev) => {
-          if (!prev || !list.some((r) => r.run_id === prev)) {
-            return list[0].run_id;
-          }
-          return prev;
-        });
+      setSelectedRunId(prev => list.some(run => run.run_id === prev) ? prev : list[0]?.run_id ?? null);
+      if (list.length === 0) {
+        try { sessionStorage.removeItem(RUN_STORAGE); } catch {}
       }
     } catch {
     } finally {
@@ -265,6 +271,7 @@ export default function MainPage() {
               {activeView === "dashboard" && (
                 <DashboardView
                   runs={runs}
+                  selectedRunId={selectedRunId}
                   onSelectRunId={(id) => setSelectedRunId(id)}
                   onNavigate={(v) => setActiveView(v)}
                   onRefreshRuns={refreshRuns}

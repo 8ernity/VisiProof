@@ -42,7 +42,7 @@ class TraceTaskAdapter:
     }
 
     COMMIT_SHA = "5657d0dd154f385ddc4053a89fc89b103af1a097"
-    VERSION = "trace_adapter_v2"
+    VERSION = "trace_adapter_v3"
 
     def __init__(self, task_type: str = "order_statistic_label"):
         if task_type not in self.SUPPORTED_TASKS:
@@ -70,14 +70,10 @@ class TraceTaskAdapter:
         }
 
         # Query and ranking parameters
-        if task_type == "maximum_label":
-            params["query_id"] = "nth_highest_order_statistic_label"
-            params["rank_n_min"] = 1
-            params["rank_n_max"] = 1
-        elif task_type == "minimum_label":
-            params["query_id"] = "nth_lowest_order_statistic_label"
-            params["rank_n_min"] = 1
-            params["rank_n_max"] = 1
+        if task_type in ("maximum_label", "minimum_label"):
+            # Pinned TRACE cannot construct rank 1; reuse its supported scene and derive the extremum below.
+            params["query_id"] = "median_order_statistic_label"
+            params["scene_variant"] = "bar"
         elif task_type == "order_statistic_value":
             params["query_id"] = "median_order_statistic_value"
         else:
@@ -104,6 +100,20 @@ class TraceTaskAdapter:
 
         params = self._get_params_for_difficulty(difficulty, active_task_type)
         output = task.generate(instance_seed=seed, params=params, max_attempts=5)
+        question, raw_ans, ann_val = output.prompt, output.answer_gt.value, output.annotation_gt.value
+        oracle_extras = {}
+        if active_task_type in ("maximum_label", "minimum_label"):
+            marks = [entity["attrs"] for entity in output.trace_payload["scene_ir"]["entities"]
+                     if entity["entity_type"] == "bar"]
+            target_value = (max if active_task_type == "maximum_label" else min)(mark["value"] for mark in marks)
+            selected = [mark for mark in marks if mark["value"] == target_value]
+            if len(selected) != 1:
+                raise ValueError("Extremum question requires one unique maximum/minimum label")
+            raw_ans, ann_val = selected[0]["label"], selected[0]["mark_center_px"]
+            order = "highest" if active_task_type == "maximum_label" else "lowest"
+            question = f"Identify the label of the bar with the 1st-{order} distinct displayed value. Answer with the exact visible label."
+            oracle_extras = {"values_by_label": {mark["label"]: mark["value"] for mark in marks},
+                             "source_query_id": params["query_id"]}
 
         canonical_task_id = f"{run_id}_trace_{seed:04d}_L{difficulty}"
         output_images_dir.mkdir(parents=True, exist_ok=True)
@@ -127,7 +137,6 @@ class TraceTaskAdapter:
         ))
 
         # 2. Annotation coordinate bounds check
-        ann_val = output.annotation_gt.value
         ann_valid = False
         mark_pixel_contrast_ok = False
         if isinstance(ann_val, (list, tuple)) and len(ann_val) == 2:
@@ -154,7 +163,6 @@ class TraceTaskAdapter:
         ))
 
         # 3. Typed Ground truth answer validation
-        raw_ans = output.answer_gt.value
         ans_str = str(raw_ans).strip()
         ans_type = "number" if isinstance(raw_ans, (int, float)) or active_task_type == "order_statistic_value" else "label"
         ans_valid = len(ans_str) > 0
@@ -165,11 +173,11 @@ class TraceTaskAdapter:
         ))
 
         # 4. Prompt text valid & non-empty
-        prompt_valid = len(output.prompt.strip()) > 10
+        prompt_valid = len(question.strip()) > 10
         checks.append(ValidationCheck(
             name="prompt_text_valid",
             passed=prompt_valid,
-            details=f"Prompt length: {len(output.prompt)} characters",
+            details=f"Prompt length: {len(question)} characters",
         ))
 
         accepted = all(c.passed for c in checks)
@@ -185,7 +193,7 @@ class TraceTaskAdapter:
             seed=seed,
             image_path=f"images/{img_filename}",
             image_sha256=img_sha256,
-            question=output.prompt,
+            question=question,
             answer_type=ans_type,
             evidence_refs=["statistic_mark_point"],
             validation_status="accepted" if accepted else "rejected",
@@ -198,11 +206,12 @@ class TraceTaskAdapter:
             scoring_rule={"kind": "normalized_exact_match" if ans_type == "label" else "exact_numeric"},
             oracle_inputs={
                 "task_type": active_task_type,
-                "annotation_point": output.annotation_gt.value,
+                "annotation_point": ann_val,
                 "trace_task_id": task_id_trace,
                 "difficulty_level": difficulty,
+                **oracle_extras,
             },
-            reference_method="trace_deterministic_scene_v2",
+            reference_method="trace_scene_extremum_v3" if oracle_extras else "trace_deterministic_scene_v2",
         )
 
         val_rec = ValidationReportRecord(

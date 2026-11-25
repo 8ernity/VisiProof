@@ -1,10 +1,32 @@
 # Setup Guide — VisiProof AI Migration Workspace
 
-These instructions use the existing application's directory layout. **Do not expect VisiProof functionality until the migration phases are implemented.** Verify requirements and commands on your machine and update from actual logs.
+Member 2 is implemented. The verified local environment is Windows, Python 3.12.6, Node 24.8.0 and npm 11.6.0. Install `requirements.lock.txt` to reproduce the tested Python versions; `requirements.txt` describes the broader supported dependency ranges. See [current verification evidence](../FINAL_VERIFICATION_REPORT.md).
+
+## Current checkout and optional legacy sources
+
+The native manufacturing generator and both manufacturing adapters need no research checkout, Torch, weights or external datasets. The full regression suite also exercises legacy TRACE charts and GRIP gauges. This repository preserves their gitlinks but has no `.gitmodules`; prepare their exact source revisions explicitly after cloning:
+
+```powershell
+$env:GIT_LFS_SKIP_SMUDGE = '1'
+git clone --filter=blob:none --no-checkout https://github.com/maveryn/trace.git research/trace
+git -C research/trace sparse-checkout init --cone
+git -C research/trace sparse-checkout set src
+git -C research/trace checkout --detach 5657d0dd154f385ddc4053a89fc89b103af1a097
+git clone --filter=blob:none --no-checkout https://github.com/bilaljawaid980/Geomatric-Reasoning-Benchmark-Dataset.git research/grip
+git -C research/grip sparse-checkout init --no-cone
+git -C research/grip sparse-checkout set '/Dataset/gauge_reading_dataset_3000/*.py' '/LICENSE' '/.gitignore' '/.gitattributes'
+git -C research/grip checkout --detach 0681023279aec945228b44077ce20332d38fdded
+python -m venv .venv
+.venv\Scripts\python.exe -m pip install -r requirements.lock.txt
+.venv\Scripts\python.exe -m pytest tests -q
+.venv\Scripts\python.exe scripts/verify_member2.py --output-dir data/runs/member2_verification
+```
+
+These clone commands apply to absent/empty research directories; preserve existing source checkouts. No LFS image corpus is required. The remaining instructions describe the original migration workflow and optional deployment setup; creating commits is subject to the user's instructions.
 
 ## 1. Requirements
 
-- Python 3.11.x (baseline from existing app; newer versions require testing)
+- Python 3.12.6 (tested); older baseline documentation used 3.11
 - Node.js 20+ and npm
 - Git
 - Sufficient local disk for generated PNGs and optional Torch wheels
@@ -73,11 +95,12 @@ DB_PATH=./data/benchmark.db
 MAX_TASKS_PER_RUN=100
 REVIEWER_API_KEY=REPLACE_WITH_STRONG_RANDOM_SECRET
 OPENROUTER_API_KEY=
+OPENAI_API_KEY=
 VISIPROOF_ENABLE_LEGACY_FAMILIES=false
 VISIPROOF_USE_DEFECTLIB=false
 ```
 
-The current app's settings and frontend API client must be reconciled with these exact names. Never place reviewer or provider keys in `NEXT_PUBLIC_` variables, URL parameters or checked-in code.
+The API now honors `DB_PATH` and `DATA_DIR`; use absolute paths to isolate environments. Reviewer and provider credentials are separate. `OPENAI_API_KEY` configures direct OpenAI; `OPENROUTER_API_KEY` configures OpenRouter. The browser's OpenRouter override is never reused for OpenAI. Health reports whether each provider is configured, without testing availability or spending credits. Never place keys in `NEXT_PUBLIC_` variables, URL parameters or checked-in code. Live calls require deliberate confirmation and project-owner authorization; offline mock scores are SIMULATED.
 
 ## 5. Smallest new smoke test
 

@@ -1,6 +1,6 @@
 "use client";
 
-import React, { useEffect, useState, useMemo } from "react";
+import React, { useEffect, useState, useMemo, useRef } from "react";
 import {
   BarChart3,
   TrendingUp,
@@ -33,6 +33,7 @@ import {
   fetchEvaluationDetails,
   getTaskImageUrl,
 } from "../lib/api";
+import { difficultyMetrics, evaluationMode, liveEvaluations } from "../lib/metrics";
 
 interface ResultsViewProps {
   selectedRunId: string | null;
@@ -52,6 +53,7 @@ export default function ResultsView({
   const [loading, setLoading] = useState(false);
   const [loadingDetails, setLoadingDetails] = useState(false);
   const [error, setError] = useState<string | null>(null);
+  const requestVersion = useRef(0);
 
   // Inspector Filter
   const [predictionFilter, setPredictionFilter] = useState<"all" | "correct" | "incorrect" | "error">("all");
@@ -59,47 +61,54 @@ export default function ResultsView({
 
   // Load evaluations for this run
   useEffect(() => {
+    const version = ++requestVersion.current;
+    setSelectedEval(null);
+    setError(null);
+    setLoadingDetails(false);
     if (!selectedRunId) {
       setEvaluations([]);
       setSelectedEval(null);
       return;
     }
 
-    let isMounted = true;
     setLoading(true);
     fetchRunEvaluations(selectedRunId)
-      .then((list) => {
-        if (!isMounted) return;
+      .then(async (list) => {
+        if (version !== requestVersion.current) return;
         setEvaluations(list);
-
-        const targetId = activeEvaluationId || (list.length > 0 ? list[0].evaluation_id : null);
+        const targetId = list.some(item => item.evaluation_id === activeEvaluationId)
+          ? activeEvaluationId : list[0]?.evaluation_id;
         if (targetId) {
-          loadEvalDetails(targetId);
+          const details = await fetchEvaluationDetails(targetId);
+          if (version === requestVersion.current && details.run_id === selectedRunId) setSelectedEval(details);
         }
       })
       .catch((err) => {
-        if (!isMounted) return;
+        if (version !== requestVersion.current) return;
         setError(err.message || "Failed to load run evaluations");
       })
       .finally(() => {
-        if (isMounted) setLoading(false);
+        if (version === requestVersion.current) setLoading(false);
       });
 
     return () => {
-      isMounted = false;
+      requestVersion.current += 1;
     };
   }, [selectedRunId, activeEvaluationId]);
 
   const loadEvalDetails = async (evalId: string) => {
+    const version = ++requestVersion.current;
     setLoadingDetails(true);
+    setError(null);
     try {
       const details = await fetchEvaluationDetails(evalId);
+      if (version !== requestVersion.current || details.run_id !== selectedRunId) return;
       setSelectedEval(details);
       onSelectEvaluationId(evalId);
     } catch (err: any) {
-      setError(err.message || "Failed to load evaluation details");
+      if (version === requestVersion.current) setError(err.message || "Failed to load evaluation details");
     } finally {
-      setLoadingDetails(false);
+      if (version === requestVersion.current) setLoadingDetails(false);
     }
   };
 
@@ -113,9 +122,9 @@ export default function ResultsView({
   const predictions = selectedEval?.predictions || [];
   const filteredPredictions = useMemo(() => {
     return predictions.filter((p) => {
-      if (predictionFilter === "correct" && p.correct !== true) return false;
-      if (predictionFilter === "incorrect" && (p.correct !== false || p.status === "error")) return false;
-      if (predictionFilter === "error" && p.status !== "error") return false;
+      if (predictionFilter === "correct" && (p.status !== "succeeded" || p.correct !== true)) return false;
+      if (predictionFilter === "incorrect" && (p.status !== "succeeded" || p.correct !== false)) return false;
+      if (predictionFilter === "error" && p.status !== "failed") return false;
 
       if (searchQuery.trim()) {
         const q = searchQuery.toLowerCase();
@@ -128,61 +137,16 @@ export default function ResultsView({
     });
   }, [predictions, predictionFilter, searchQuery]);
 
-  const correctCount = useMemo(() => predictions.filter((p) => p.correct === true).length, [predictions]);
-  const incorrectCount = useMemo(() => predictions.filter((p) => p.correct === false && p.status !== "error").length, [predictions]);
-  const errorCount = useMemo(() => predictions.filter((p) => p.status === "error" || p.error_message).length, [predictions]);
+  const correctCount = selectedEval?.correct_count ?? 0;
+  const scoredCount = selectedEval?.successful_requests ?? 0;
+  const incorrectCount = Math.max(0, scoredCount - correctCount);
+  const errorCount = selectedEval?.failed_requests ?? 0;
 
-  // Failure Mode Taxonomy
-  const failureTaxonomy = useMemo(() => {
-    const counts: Record<string, number> = {
-      misclassification: 0,
-      count_error: 0,
-      spatial_localization: 0,
-      hallucination_api: 0,
-    };
-
-    predictions.forEach((p) => {
-      if (p.correct === true) return;
-      if (p.status === "error" || p.error_message) {
-        counts.hallucination_api += 1;
-      } else {
-        const txt = (p.response_text || "").toLowerCase();
-        if (txt.includes("count") || !isNaN(Number(p.parsed_answer))) {
-          counts.count_error += 1;
-        } else if (txt.includes("quadrant") || txt.includes("coordinate") || txt.includes("area") || txt.includes("box")) {
-          counts.spatial_localization += 1;
-        } else {
-          counts.misclassification += 1;
-        }
-      }
-    });
-
-    return counts;
-  }, [predictions]);
-
-  // Difficulty stats (L1 to L5)
-  const difficultyStats = useMemo(() => {
-    const stats: Record<number, { total: number; correct: number }> = {
-      1: { total: 0, correct: 0 },
-      2: { total: 0, correct: 0 },
-      3: { total: 0, correct: 0 },
-      4: { total: 0, correct: 0 },
-      5: { total: 0, correct: 0 },
-    };
-
-    predictions.forEach((p) => {
-      const lvl = (p as any).difficulty || 1;
-      if (stats[lvl]) {
-        stats[lvl].total += 1;
-        if (p.correct === true) stats[lvl].correct += 1;
-      }
-    });
-
-    return stats;
-  }, [predictions]);
+  const difficultyStats = difficultyMetrics(selectedEval?.difficulty_breakdown);
+  const comparisons = liveEvaluations(evaluations);
 
   // Arc Gauge Calculations
-  const accuracyVal = selectedEval?.accuracy !== null && selectedEval?.accuracy !== undefined ? selectedEval.accuracy : null;
+  const accuracyVal = scoredCount > 0 ? correctCount / scoredCount : null;
   const accuracyPct = accuracyVal !== null ? Math.round(accuracyVal * 100) : 0;
   const radius = 54;
   const strokeWidth = 10;
@@ -209,7 +173,15 @@ export default function ResultsView({
     );
   }
 
-  if (evaluations.length === 0 && !loading) {
+  if (loading || (loadingDetails && !selectedEval)) {
+    return <div className="bento-card p-8 text-sm" role="status">Loading persisted evaluation results…</div>;
+  }
+
+  if (error) {
+    return <div className="bento-card p-8 text-sm text-rose-700 dark:text-rose-300" role="alert">{error} Select this run again or refresh the page to retry.</div>;
+  }
+
+  if (evaluations.length === 0) {
     return (
       <div className="max-w-2xl mx-auto py-16 text-center">
         <div className="bento-card p-10 space-y-4">
@@ -249,6 +221,7 @@ export default function ResultsView({
           <p className="text-xs text-[#6E6E7A] dark:text-[#A1A1B3] mt-0.5">
             Model: <strong className="text-[#16161A] dark:text-zinc-100">{selectedEval?.model_id || "Evaluating..."}</strong> · Run #{selectedRunId.slice(-8)}
           </p>
+          {selectedEval && <p className="text-xs font-semibold mt-1">{evaluationMode(selectedEval)} · Provider: {selectedEval.provider_id || "unverified"}</p>}
         </div>
 
         {/* Evaluation Select Pill */}
@@ -261,7 +234,7 @@ export default function ResultsView({
             >
               {evaluations.map((ev) => (
                 <option key={ev.evaluation_id} value={ev.evaluation_id} className="bg-white dark:bg-[#1C1C26] text-zinc-900 dark:text-zinc-100">
-                  {ev.model_id} ({formatAccuracy(ev.accuracy)}) · #{ev.evaluation_id.slice(-6)}
+                  {ev.model_id} · {evaluationMode(ev)} · {formatAccuracy(ev.successful_requests > 0 ? ev.correct_count / ev.successful_requests : null)} ({ev.correct_count}/{ev.successful_requests}) · #{ev.evaluation_id.slice(-6)}
                 </option>
               ))}
             </select>
@@ -317,8 +290,9 @@ export default function ResultsView({
                   {formatAccuracy(accuracyVal)}
                 </span>
                 <span className="text-[10px] font-mono text-[#6E6E7A] dark:text-[#A1A1B3] uppercase mt-0.5">
-                  Verified Match
+                  {selectedEval ? evaluationMode(selectedEval) : "N/A"}
                 </span>
+                <span className="text-[10px] font-mono text-[#6E6E7A] dark:text-[#A1A1B3]">{correctCount}/{scoredCount} scored</span>
               </div>
             </div>
           </div>
@@ -340,83 +314,26 @@ export default function ResultsView({
           </div>
         </div>
 
-        {/* Right: Failure Mode Taxonomy & Domain Tiles (md:col-span-7) */}
-        <div className="md:col-span-7 bento-card p-6 flex flex-col justify-between space-y-4">
+        {/* Category accuracy is measured from persisted scorer records. */}
+        <div className="md:col-span-7 bento-card p-6 space-y-4">
           <div>
-            <h3 className="text-sm font-bold text-[#16161A] dark:text-zinc-100">Failure Taxonomy</h3>
-            <p className="text-[11px] text-[#6E6E7A] dark:text-[#A1A1B3]">Categorization of reasoning failure modes</p>
+            <h3 className="text-sm font-bold text-[#16161A] dark:text-zinc-100">Accuracy by question category</h3>
+            <p className="text-[11px] text-[#6E6E7A] dark:text-[#A1A1B3]">Correct / scored responses. Request failures are separate; this does not infer why a model was wrong.</p>
           </div>
-
-          {/* 2x2 Folder-Style Bento Inner Tiles */}
-          <div className="grid grid-cols-1 sm:grid-cols-2 gap-3.5 my-auto">
-            {/* Misclassification */}
-            <div className="bento-inner p-4 space-y-2 hover-lift">
-              <div className="flex items-center justify-between">
-                <div className="w-8 h-8 rounded-md bg-[#FFF1F2] dark:bg-rose-950/50 text-rose-600 dark:text-rose-400 flex items-center justify-center">
-                  <AlertOctagon className="w-4 h-4" />
-                </div>
-                <span className="text-lg font-extrabold text-[#16161A] dark:text-zinc-100 font-mono">
-                  {failureTaxonomy.misclassification}
-                </span>
-              </div>
-              <div>
-                <div className="text-xs font-bold text-[#16161A] dark:text-zinc-100">Misclassification</div>
-                <div className="text-[10px] text-[#6E6E7A] dark:text-[#A1A1B3]">Class or category label error</div>
-              </div>
-            </div>
-
-            {/* Count Error */}
-            <div className="bento-inner p-4 space-y-2 hover-lift">
-              <div className="flex items-center justify-between">
-                <div className="w-8 h-8 rounded-md bg-[#FEF3C7] dark:bg-amber-950/50 text-amber-600 dark:text-amber-400 flex items-center justify-center">
-                  <Hash className="w-4 h-4" />
-                </div>
-                <span className="text-lg font-extrabold text-[#16161A] dark:text-zinc-100 font-mono">
-                  {failureTaxonomy.count_error}
-                </span>
-              </div>
-              <div>
-                <div className="text-xs font-bold text-[#16161A] dark:text-zinc-100">Count Error</div>
-                <div className="text-[10px] text-[#6E6E7A] dark:text-[#A1A1B3]">Numeral quantity deviation</div>
-              </div>
-            </div>
-
-            {/* Spatial Localization */}
-            <div className="bento-inner p-4 space-y-2 hover-lift">
-              <div className="flex items-center justify-between">
-                <div className="w-8 h-8 rounded-md bg-[#F0EDFF] dark:bg-[#201D38] text-[#7C69EF] dark:text-[#9B8CFF] flex items-center justify-center">
-                  <Crosshair className="w-4 h-4" />
-                </div>
-                <span className="text-lg font-extrabold text-[#16161A] dark:text-zinc-100 font-mono">
-                  {failureTaxonomy.spatial_localization}
-                </span>
-              </div>
-              <div>
-                <div className="text-xs font-bold text-[#16161A] dark:text-zinc-100">Spatial Localization</div>
-                <div className="text-[10px] text-[#6E6E7A] dark:text-[#A1A1B3]">Quadrant &amp; bbox shift</div>
-              </div>
-            </div>
-
-            {/* Hallucination / API Error */}
-            <div className="bento-inner p-4 space-y-2 hover-lift">
-              <div className="flex items-center justify-between">
-                <div className="w-8 h-8 rounded-md bg-zinc-100 dark:bg-zinc-800 text-zinc-700 dark:text-zinc-300 flex items-center justify-center">
-                  <AlertTriangle className="w-4 h-4" />
-                </div>
-                <span className="text-lg font-extrabold text-[#16161A] dark:text-zinc-100 font-mono">
-                  {failureTaxonomy.hallucination_api}
-                </span>
-              </div>
-              <div>
-                <div className="text-xs font-bold text-[#16161A] dark:text-zinc-100">Hallucination / Timeout</div>
-                <div className="text-[10px] text-[#6E6E7A] dark:text-[#A1A1B3]">API limits or unparseable output</div>
-              </div>
-            </div>
-          </div>
-
-          <div className="text-[11px] text-[#6E6E7A] dark:text-[#A1A1B3] pt-1">
-            Total verified failures: <strong className="text-[#16161A] dark:text-zinc-100">{incorrectCount + errorCount}</strong> of {predictions.length} tests
-          </div>
+          {Object.keys(selectedEval?.task_type_breakdown ?? {}).length === 0 ? <p className="text-xs">No category samples available.</p> :
+            <div className="overflow-x-auto"><table className="w-full text-left text-xs">
+              <thead><tr><th className="py-2">Category</th><th>Accuracy</th><th>Incorrect</th><th>Failed requests</th></tr></thead>
+              <tbody>{Object.entries(selectedEval?.task_type_breakdown ?? {}).map(([category, row]) => {
+                const scored = Math.max(0, row.total - row.failed);
+                return <tr key={category} className="border-t border-black/[0.05] dark:border-white/[0.06]">
+                  <td className="py-2">{category.replace(/_/g, " ")}</td>
+                  <td>{formatAccuracy(scored > 0 ? row.correct / scored : null)} ({row.correct}/{scored})</td>
+                  <td>{Math.max(0, scored - row.correct)}</td><td>{row.failed}</td>
+                </tr>;
+              })}</tbody>
+            </table></div>}
+          <p className="text-[11px] text-[#6E6E7A] dark:text-[#A1A1B3]">{correctCount} correct / {scoredCount} scored responses; {incorrectCount} incorrect; {errorCount} failed requests (unscored).</p>
+          <p className="text-[11px] text-[#6E6E7A] dark:text-[#A1A1B3]">Mean successful-request latency: {predictions.filter(p => p.status === "succeeded").length > 0 ? `${Math.round(predictions.filter(p => p.status === "succeeded").reduce((sum, p) => sum + p.latency_ms, 0) / predictions.filter(p => p.status === "succeeded").length)} ms` : "N/A"}</p>
         </div>
       </div>
 
@@ -426,12 +343,13 @@ export default function ResultsView({
         <div className="bento-card p-5 sm:p-6 space-y-4">
           <div>
             <h3 className="text-sm font-bold text-[#16161A] dark:text-zinc-100">Model Comparison</h3>
-            <p className="text-[11px] text-[#6E6E7A] dark:text-[#A1A1B3]">Accuracy across historical models for this benchmark</p>
+            <p className="text-[11px] text-[#6E6E7A] dark:text-[#A1A1B3]">Verified live evaluations for this benchmark. Simulated and unverified results are excluded.</p>
           </div>
 
           <div className="space-y-3 pt-1">
-            {evaluations.slice(0, 4).map((ev) => {
-              const acc = ev.accuracy !== null && ev.accuracy !== undefined ? ev.accuracy : 0;
+            {comparisons.length === 0 && <p className="text-xs text-[#6E6E7A] dark:text-[#A1A1B3]">No verified live evaluations available.</p>}
+            {comparisons.slice(0, 4).map((ev) => {
+              const acc = ev.successful_requests > 0 ? ev.correct_count / ev.successful_requests : 0;
               const pct = Math.round(acc * 100);
               const isCurrent = ev.evaluation_id === selectedEval?.evaluation_id;
 
@@ -441,7 +359,7 @@ export default function ResultsView({
                     <span className={`font-semibold ${isCurrent ? "text-[#7C69EF] dark:text-[#9B8CFF]" : "text-[#16161A] dark:text-zinc-100"}`}>
                       {ev.model_id}
                     </span>
-                    <span className="font-mono font-bold text-[#16161A] dark:text-zinc-100">{formatAccuracy(ev.accuracy)}</span>
+                    <span className="font-mono font-bold text-[#16161A] dark:text-zinc-100">{formatAccuracy(acc)} ({ev.correct_count}/{ev.successful_requests})</span>
                   </div>
                   {/* Capsule Track */}
                   <div className="w-full h-3 bg-[#EAEAF2] dark:bg-[#242432] rounded-[3px] overflow-hidden p-0.5">
@@ -449,7 +367,7 @@ export default function ResultsView({
                       className={`h-full rounded-[2px] transition-all duration-700 ${
                         isCurrent ? "bg-[#7C69EF]" : "bg-[#16161A] dark:bg-white"
                       }`}
-                      style={{ width: `${Math.max(6, pct)}%` }}
+                      style={{ width: `${pct}%` }}
                     />
                   </div>
                 </div>
@@ -463,25 +381,22 @@ export default function ResultsView({
           <div className="flex items-start justify-between">
             <div>
               <h3 className="text-sm font-bold text-[#16161A] dark:text-zinc-100">Cognitive Difficulty Drop-off</h3>
-              <p className="text-[11px] text-[#6E6E7A] dark:text-[#A1A1B3]">L1 perception to L5 counterfactual stress reasoning</p>
+              <p className="text-[11px] text-[#6E6E7A] dark:text-[#A1A1B3]">Persisted correct / scored responses by level. Failed requests are excluded.</p>
             </div>
-            <span className="text-[10px] font-mono text-rose-600 dark:text-rose-400 bg-rose-50 dark:bg-rose-950/50 px-2 py-0.5 rounded-md font-bold">
-              L5 Stress
-            </span>
           </div>
 
           {/* Capsule Bars for L1 to L5 */}
           <div className="h-36 pt-2 flex items-end justify-between gap-3 px-2">
-            {[1, 2, 3, 4, 5].map((lvl) => {
-              const stat = difficultyStats[lvl] || { total: 0, correct: 0 };
-              const rate = stat.total > 0 ? stat.correct / stat.total : 0.8 / lvl;
-              const pct = Math.round(rate * 100);
+            {difficultyStats.map((stat) => {
+              const lvl = stat.level;
+              const pct = stat.accuracy === null ? 0 : Math.round(stat.accuracy * 100);
 
               return (
                 <div key={lvl} className="flex-1 flex flex-col items-center gap-1.5 h-full justify-end group">
                   <span className="text-[10px] font-mono font-bold text-zinc-600 dark:text-zinc-400">
-                    {pct}%
+                    {stat.accuracy === null ? "N/A" : `${pct}%`}
                   </span>
+                  <span className="text-[10px] font-mono text-zinc-500" title={`${stat.correct} correct / ${stat.scored} scored; ${stat.failed} failed requests`}>{stat.correct}/{stat.scored}</span>
                   <div className="w-full max-w-[32px] h-24 bg-[#EAEAF2] dark:bg-[#242432] rounded-[3px] p-1 relative flex flex-col justify-end overflow-hidden">
                     <div
                       className={`w-full rounded-[2px] transition-all duration-500 ${
@@ -491,7 +406,7 @@ export default function ResultsView({
                           ? "bg-[#7C69EF]"
                           : "bg-[#16161A] dark:bg-white"
                       }`}
-                      style={{ height: `${pct}%`, minHeight: "12px" }}
+                      style={{ height: `${pct}%` }}
                     />
                   </div>
                   <span className="text-[10px] font-bold text-[#6E6E7A] dark:text-[#A1A1B3]">L{lvl}</span>
@@ -565,8 +480,8 @@ export default function ResultsView({
             <tbody className="divide-y divide-zinc-100 dark:divide-zinc-800">
               {filteredPredictions.map((pred, i) => {
                 const imgUrl = getTaskImageUrl(selectedRunId, pred.task_id);
-                const isCorrect = pred.correct === true;
-                const isError = pred.status === "error" || Boolean(pred.error_message);
+                const isCorrect = pred.status === "succeeded" && pred.correct === true;
+                const isError = pred.status === "failed";
 
                 return (
                   <tr key={pred.task_id || i} className="hover:bg-white/60 dark:hover:bg-white/[0.03] transition">

@@ -25,6 +25,7 @@ import {
 } from "lucide-react";
 import {
   GenerationSpec,
+  GenerationRunResult,
   FamilyMetadata,
   fetchFamilies,
   createGenerationRun,
@@ -45,11 +46,11 @@ function formatTaskTypeName(name: string): string {
 }
 
 const DIFFICULTY_CONFIG = [
-  { level: 1, name: "Perception", desc: "Scale bounds & needle visibility", dotColor: "bg-emerald-500" },
-  { level: 2, name: "Localization", desc: "Quadrant & coarse region reading", dotColor: "bg-teal-500" },
-  { level: 3, name: "Relational", desc: "Tick alignment & danger zone check", dotColor: "bg-sky-500" },
-  { level: 4, name: "Compound", desc: "Sub-interval interpolation", dotColor: "bg-[#7C69EF]" },
-  { level: 5, name: "Counterfactual", desc: "Rotated geometry & stress test", dotColor: "bg-rose-500" },
+  { level: 1, name: "Level 1", desc: "Difficulty rules depend on question category", dotColor: "bg-emerald-500" },
+  { level: 2, name: "Level 2", desc: "Difficulty rules depend on question category", dotColor: "bg-teal-500" },
+  { level: 3, name: "Level 3", desc: "Difficulty rules depend on question category", dotColor: "bg-sky-500" },
+  { level: 4, name: "Level 4", desc: "Difficulty rules depend on question category", dotColor: "bg-[#7C69EF]" },
+  { level: 5, name: "Level 5", desc: "Difficulty rules depend on question category", dotColor: "bg-rose-500" },
 ];
 
 interface LocalFamilyItem {
@@ -71,17 +72,17 @@ export default function GeneratorView({
   const [loadingFamilies, setLoadingFamilies] = useState<boolean>(true);
 
   // Form State
-  const [selectedFamily, setSelectedFamily] = useState<string>("gauges");
+  const [selectedFamily, setSelectedFamily] = useState<string>("manufacturing_defects");
   const [selectedTaskTypes, setSelectedTaskTypes] = useState<string[]>([]);
   const [selectedDifficulties, setSelectedDifficulties] = useState<number[]>([1, 2, 3]);
   const [count, setCount] = useState<number>(10);
-  const [seed, setSeed] = useState<number>(Math.floor(Math.random() * 90000) + 10000);
+  const [seed, setSeed] = useState<number>(42);
   const [outputFormat, setOutputFormat] = useState<"jsonl" | "parquet">(defaultFormat);
 
   // Surface Defect Options
   const [defectType, setDefectType] = useState<string>("crack");
-  const [defectSeverity, setDefectSeverity] = useState<string>("moderate");
-  const [lightingCondition, setLightingCondition] = useState<string>("direct");
+  const [surfaceType, setSurfaceType] = useState<string>("brushed_steel");
+  const [lightingCondition, setLightingCondition] = useState<string>("normal");
 
   // Pipeline Execution State
   const [isGenerating, setIsGenerating] = useState<boolean>(false);
@@ -89,6 +90,15 @@ export default function GeneratorView({
   const [generationError, setGenerationError] = useState<string | null>(null);
   const [isServiceUnavailable503, setIsServiceUnavailable503] = useState<boolean>(false);
   const [generatedRunId, setGeneratedRunId] = useState<string | null>(null);
+  const [generationSummary, setGenerationSummary] = useState<GenerationRunResult | null>(null);
+  const [elapsedSeconds, setElapsedSeconds] = useState(0);
+
+  useEffect(() => {
+    if (!isGenerating) return;
+    const started = Date.now();
+    const timer = setInterval(() => setElapsedSeconds(Math.floor((Date.now() - started) / 1000)), 1000);
+    return () => clearInterval(timer);
+  }, [isGenerating]);
 
   // Load families on mount
   useEffect(() => {
@@ -110,7 +120,7 @@ export default function GeneratorView({
               ? Math.max(...d.supported_difficulty_levels)
               : 5,
           ],
-          status: d.id === "manufacturing_defects" ? "pending_cv" : "ready",
+          status: "ready",
         }));
         setFamilies(mapped);
         const currentFam = mapped.find((f) => f.id === selectedFamily) || mapped[0];
@@ -121,61 +131,8 @@ export default function GeneratorView({
       })
       .catch(() => {
         if (!isMounted) return;
-        setFamilies([
-          {
-            id: "gauges",
-            name: "Analog Gauges & Dials",
-            description: "Industrial speedometers, pressure gauges, and temperature dials with multi-tier tick interpolation.",
-            task_types: [
-              "minimum_scale_value",
-              "lower_or_upper_half",
-              "needle_value_nearest_tick",
-              "danger_zone_status",
-              "quarter_range_increase",
-            ],
-            difficulty_range: [1, 5],
-            status: "ready",
-          },
-          {
-            id: "charts",
-            name: "Scientific Bar Charts",
-            description: "Deterministic single-series ordered bar charts with verifiable order statistics and pixel mark annotations.",
-            task_types: ["max_category", "min_category", "category_value"],
-            difficulty_range: [1, 3],
-            status: "ready",
-          },
-          {
-            id: "synthetic_charts",
-            name: "Grounded Tabular Charts",
-            description: "Headless Matplotlib visual data series with verifiable pandas aggregation queries.",
-            task_types: ["bar_value", "pie_slice", "line_trend", "scatter_correlation"],
-            difficulty_range: [1, 5],
-            status: "ready",
-          },
-          {
-            id: "manufacturing_defects",
-            name: "Manufacturing Surface Inspection",
-            description: "Industrial metal defect reasoning benchmarking scratches, cracks, dents, and pitting.",
-            task_types: ["defect_presence", "defect_type", "defect_count", "defect_location"],
-            difficulty_range: [1, 5],
-            status: "pending_cv",
-          },
-          {
-            id: "combined",
-            name: "Unified Optical Benchmark",
-            description: "Balanced multi-domain benchmark distributing tasks across Gauges, Bar Charts, and Synthetic Charts.",
-            task_types: ["unified_benchmark_task"],
-            difficulty_range: [1, 5],
-            status: "ready",
-          },
-        ]);
-        setSelectedTaskTypes([
-          "minimum_scale_value",
-          "lower_or_upper_half",
-          "needle_value_nearest_tick",
-          "danger_zone_status",
-          "quarter_range_increase",
-        ]);
+        setFamilies([]);
+        setGenerationError("Supported benchmark families could not be loaded. Check the backend connection and refresh the page.");
       })
       .finally(() => {
         if (isMounted) setLoadingFamilies(false);
@@ -190,6 +147,8 @@ export default function GeneratorView({
     setSelectedFamily(famId);
     setGenerationError(null);
     setIsServiceUnavailable503(false);
+    setGeneratedRunId(null);
+    setGenerationSummary(null);
 
     const fam = families.find((f) => f.id === famId);
     if (fam) {
@@ -242,9 +201,12 @@ export default function GeneratorView({
     }
 
     setIsGenerating(true);
+    setElapsedSeconds(0);
+    setGeneratedRunId(null);
+    setGenerationSummary(null);
     setGenerationError(null);
     setIsServiceUnavailable503(false);
-    setProgressMsg("Compiling generation manifest and validating ground-truth contracts...");
+    setProgressMsg("Generating images, questions and independent validation reports…");
 
     try {
       const spec: GenerationSpec = {
@@ -256,16 +218,19 @@ export default function GeneratorView({
         output_format: outputFormat,
       };
 
-      if (selectedFamily === "manufacturing_defects" || selectedFamily === "combined") {
+      if (selectedFamily === "manufacturing_defects") {
         spec.defect_options = {
+          surface: surfaceType,
           classes: [defectType],
           lighting: lightingCondition,
+          ...(defectType === "none" ? { min_instances: 0, max_instances: 0 } : {}),
         };
       }
 
       const result = await createGenerationRun(spec);
       setGeneratedRunId(result.run_id);
-      setProgressMsg("Verifying output manifests...");
+      setGenerationSummary(result);
+      setProgressMsg("Refreshing the dataset list…");
       await onRefreshRuns();
       onSuccess(result.run_id);
     } catch (err: any) {
@@ -297,6 +262,7 @@ export default function GeneratorView({
           <p className="text-xs text-[#6E6E7A] dark:text-[#A1A1B3]">
             Generate multi-tier visual reasoning tasks with deterministic ground-truth verification.
           </p>
+          <p className="text-[11px] text-[#6E6E7A] dark:text-[#A1A1B3]">Procedural synthetic tasks test controlled visual reasoning; they do not represent real factory defect distributions.</p>
         </div>
 
         {/* Live Summary Pills */}
@@ -463,11 +429,11 @@ export default function GeneratorView({
           </div>
 
           {/* 4. Conditional Defect Options Card */}
-          {(selectedFamily === "manufacturing_defects" || selectedFamily === "combined") && (
+          {(selectedFamily === "manufacturing_defects") && (
             <div className="bento-card p-5 sm:p-6 space-y-4">
               <div>
                 <h3 className="text-sm font-bold text-[#16161A] dark:text-[#F4F4F8]">Surface Defect Parameters</h3>
-                <p className="text-[11px] text-[#6E6E7A] dark:text-[#A1A1B3]">Defect class, severity and synthetic lighting</p>
+                <p className="text-[11px] text-[#6E6E7A] dark:text-[#A1A1B3]">Defect class, substrate and synthetic lighting</p>
               </div>
 
               <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
@@ -482,19 +448,22 @@ export default function GeneratorView({
                     <option value="crack" className="bg-white dark:bg-[#1C1C26]">Structural Crack</option>
                     <option value="dent" className="bg-white dark:bg-[#1C1C26]">Impact Dent</option>
                     <option value="pitting" className="bg-white dark:bg-[#1C1C26]">Corrosion Pitting</option>
+                    <option value="stain" className="bg-white dark:bg-[#1C1C26]">Surface Stain</option>
+                    <option value="none" className="bg-white dark:bg-[#1C1C26]">Clean control (no defects)</option>
                   </select>
                 </div>
 
                 <div className="space-y-1">
-                  <label className="text-xs font-semibold text-zinc-700 dark:text-zinc-300">Severity</label>
+                  <label className="text-xs font-semibold text-zinc-700 dark:text-zinc-300">Surface Material</label>
                   <select
-                    value={defectSeverity}
-                    onChange={(e) => setDefectSeverity(e.target.value)}
+                    value={surfaceType}
+                    onChange={(e) => setSurfaceType(e.target.value)}
                     className="bento-input w-full px-3 py-2 text-xs"
                   >
-                    <option value="minor" className="bg-white dark:bg-[#1C1C26]">Minor / Hairline</option>
-                    <option value="moderate" className="bg-white dark:bg-[#1C1C26]">Moderate</option>
-                    <option value="severe" className="bg-white dark:bg-[#1C1C26]">Critical Failure</option>
+                    <option value="brushed_steel" className="bg-white dark:bg-[#1C1C26]">Brushed Steel</option>
+                    <option value="milled_aluminum" className="bg-white dark:bg-[#1C1C26]">Milled Aluminum</option>
+                    <option value="ceramic_tile" className="bg-white dark:bg-[#1C1C26]">Ceramic Tile</option>
+                    <option value="galvanized_steel" className="bg-white dark:bg-[#1C1C26]">Galvanized Steel</option>
                   </select>
                 </div>
 
@@ -505,9 +474,10 @@ export default function GeneratorView({
                     onChange={(e) => setLightingCondition(e.target.value)}
                     className="bento-input w-full px-3 py-2 text-xs"
                   >
-                    <option value="direct" className="bg-white dark:bg-[#1C1C26]">Direct Overhead</option>
-                    <option value="oblique" className="bg-white dark:bg-[#1C1C26]">Oblique Glancing</option>
-                    <option value="diffuse" className="bg-white dark:bg-[#1C1C26]">Diffuse Ambient</option>
+                    <option value="normal" className="bg-white dark:bg-[#1C1C26]">Normal Ambient</option>
+                    <option value="specular" className="bg-white dark:bg-[#1C1C26]">Glancing Highlight</option>
+                    <option value="dim" className="bg-white dark:bg-[#1C1C26]">Dim Ambient</option>
+                    <option value="harsh" className="bg-white dark:bg-[#1C1C26]">Harsh Directional</option>
                   </select>
                 </div>
               </div>
@@ -599,13 +569,13 @@ export default function GeneratorView({
             {/* Launch Button with Full Width .btn-pill-dark */}
             <button
               type="submit"
-              disabled={isGenerating}
+              disabled={isGenerating || loadingFamilies || families.length === 0}
               className="w-full btn-pill-dark py-3 text-xs font-bold disabled:opacity-50"
             >
               {isGenerating ? (
                 <>
                   <RotateCw className="w-4 h-4 animate-spin text-[#7C69EF] dark:text-[#9182FF]" />
-                  <span>Synthesizing...</span>
+                  <span>Generating · {elapsedSeconds}s elapsed</span>
                 </>
               ) : (
                 <>
@@ -614,14 +584,18 @@ export default function GeneratorView({
                 </>
               )}
             </button>
+            {isGenerating && <p className="text-xs text-[#6E6E7A] dark:text-[#A1A1B3]" role="status" aria-live="polite">{progressMsg} Progress is indeterminate until the server returns the completed run.</p>}
 
             {/* Success Notification */}
-            {generatedRunId && !isGenerating && (
+            {generatedRunId && generationSummary && !isGenerating && (
               <div className="bento-inner p-3.5 space-y-2 bg-[#ECFDF5] dark:bg-emerald-950/40 border border-[#A7F3D0] dark:border-emerald-600/30">
                 <div className="flex items-center gap-2 text-emerald-800 dark:text-emerald-300 text-xs font-bold">
                   <CheckCircle2 className="w-4 h-4 text-emerald-600 dark:text-emerald-400" />
                   <span>Dataset Generated Successfully</span>
                 </div>
+                <p className="text-xs">{generationSummary.manifest.total_generated} generated · {generationSummary.manifest.total_accepted} accepted · {generationSummary.manifest.total_rejected} rejected</p>
+                <p className="text-[11px] font-mono">Seed {generationSummary.manifest.config.seed} · Dataset {generationSummary.run_id} · Pipeline v{generationSummary.manifest.pipeline_version}</p>
+                {generationSummary.manifest.total_rejected > 0 && <p className="text-[11px]">Rejected tasks are retained for authorized review. They are excluded from public exports and evaluation; they were not silently replaced.</p>}
                 <button
                   type="button"
                   onClick={onNavigateToExplorer}

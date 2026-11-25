@@ -10,7 +10,7 @@ This document establishes the official ownership boundaries, development respons
 | Role | Team Member | Primary Responsibility | Owned Directories & Files | Preserved vs. Pending Status |
 | :--- | :--- | :--- | :--- | :--- |
 | **Member 1** | **Core Platform & AI Evaluation** | FastAPI backend, auth, SQLite database, run orchestration, dataset exporters, model evaluators, security | `services/api/`<br>`packages/benchmark/orchestrator.py`<br>`packages/benchmark/evaluator.py`<br>`packages/benchmark/storage.py`<br>`packages/benchmark/exporter.py`<br>`packages/benchmark/schemas.py`<br>`packages/benchmark/defects/annotations.py` | **PRESERVED & OPERATIONAL** |
-| **Member 2** | **Computer Vision & Benchmark Engineering** | Procedural defect generation, surface textures, segmentation masks, bounding boxes, question generation, difficulty levels (L1–L5), independent validation | `packages/benchmark/defects/generation.py`<br>`packages/benchmark/defects/surfaces.py`<br>`packages/benchmark/defects/questions.py`<br>`packages/benchmark/defects/validation.py`<br>`packages/benchmark/adapters/autodefect_adapter.py`<br>`packages/benchmark/adapters/industrialdefect_adapter.py`<br>`tests/test_defect_benchmark.py` | **MODULAR PLACEHOLDERS** (Pending Implementation) |
+| **Member 2** | **Computer Vision & Benchmark Engineering** | Procedural defect generation, surface textures, segmentation masks, bounding boxes, question generation, difficulty levels (L1–L5), independent validation | `packages/benchmark/defects/generation.py`<br>`packages/benchmark/defects/surfaces.py`<br>`packages/benchmark/defects/questions.py`<br>`packages/benchmark/defects/validation.py`<br>`packages/benchmark/adapters/autodefect_adapter.py`<br>`packages/benchmark/adapters/industrialdefect_adapter.py`<br>`tests/test_defect_benchmark.py` | **IMPLEMENTED / VERIFIED**; see [report](../../FINAL_VERIFICATION_REPORT.md) |
 | **Member 3** | **Frontend & Data Visualization** | Next.js 15 UI, Dashboard, Generator form, Dataset Explorer, Reviewer Drawer with mask overlays, Model Evaluation view, Results analysis | `apps/web/app/page.tsx`<br>`apps/web/components/*`<br>`apps/web/app/globals.css` | **COMPLETED & OPERATIONAL** (All 6 views, Reviewer Drawer, Theme Engine, Next.js 15 build passing) |
 
 ---
@@ -37,7 +37,7 @@ The following files define the physical contracts binding the three team members
 
 1. **Member 1 Guarantees:**
    - The FastAPI backend at `http://127.0.0.1:8000` remains active, stable, and backward-compatible.
-   - Calling `/api/v1/runs` with `family: "manufacturing_defects"` safely returns HTTP `503 Service Unavailable` with a descriptive message until Member 2 implements the CV module.
+   - Calling `/api/v1/runs` with `family: "manufacturing_defects"` generates validated native manufacturing tasks. Renderer unavailability still returns HTTP `503 Service Unavailable`, covered by an injected failure test.
    - Non-CV benchmark families (`charts`, `gauges`, `synthetic_charts`, `combined`) remain fully functional for testing end-to-end evaluation, database persistence, and export bundling.
 
 2. **Member 2 Guarantees:**

@@ -4,9 +4,11 @@
 
 VisiProof AI is an end-to-end benchmark factory and evaluation platform for synthetic visual intelligence in manufacturing quality inspection and visual reasoning.
 
+Current MVP verification (2026-11-24, `Talukdar`): [report](docs/mvp_verification_report.md), [seven-defect audit](docs/post_integration_audit.md), and [20-task live evaluation plan](docs/live_evaluation_plan.md). Public exports remain public during reviewer sessions; statistics come from persisted records. Mock evaluation is explicitly SIMULATED. OpenRouter and direct OpenAI are separately integrated; live execution requires credentials and project-owner approval. This is a controlled synthetic benchmark, not an industrial inspection certification.
+
 To support parallel hackathon collaboration across our three team members, the repository is partitioned into clear ownership domains:
 - **Member 1 (Core Platform & AI Evaluation):** Preserved & Operational backend, SQLite database, run orchestration, dataset exports, and multimodal model evaluators.
-- **Member 2 (Computer Vision & Benchmark Engineering):** Pending implementation for procedural defect synthesis, surfaces, 5-level questions, and independent validation.
+- **Member 2 (Computer Vision & Benchmark Engineering):** Implemented CPU defect synthesis, four surfaces, five question categories across L1–L5, independent validation and adapters. See [verification evidence](FINAL_VERIFICATION_REPORT.md).
 - **Member 3 (Frontend & Data Visualization):** Complete & Operational (All 6 SaaS views, Reviewer Drawer, Theme System & Charts — Next.js 15 build passing).
 
 ---
@@ -15,15 +17,16 @@ To support parallel hackathon collaboration across our three team members, the r
 
 | Role | Member | Responsibilities | Status in Starter Codebase |
 | :--- | :--- | :--- | :--- |
-| **Member 1** | **Core Platform & Evaluation** | FastAPI backend, SQLite storage, run orchestrator, dataset exports, security, evaluation pipeline | **Fully Preserved & Operational** (All 62 core tests passing) |
-| **Member 2** | **Computer Vision & Benchmarks** | Defect generation (5 classes), surface physics, annotations, questions (L1–L5), independent validation | **Interface Placeholders** (Raises HTTP 503 until implemented) |
+| **Member 1** | **Core Platform & Evaluation** | FastAPI backend, SQLite storage, run orchestrator, dataset exports, security, evaluation pipeline | Regression tested; see current verification report |
+| **Member 2** | **Computer Vision & Benchmarks** | Defect generation (5 classes), surface textures, annotations, questions (L1–L5), independent validation | Implemented; original 17 CV acceptance tests enabled |
 | **Member 3** | **Frontend & UI Visualization** | Next.js 15 UI, Dashboard, Generator form, Dataset Explorer, Reviewer drawer, Results analysis | **Complete & Operational** (All 6 SaaS views, Reviewer Drawer, Theme System & Charts — Next.js 15 build passing) |
 
 For complete task breakdowns, see:
-- 📖 [docs/team/TEAM_OWNERSHIP.md](file:///D:/Projects/PROBE/docs/team/TEAM_OWNERSHIP.md)
-- 🛠️ [docs/team/MEMBER_2_CV_TASKS.md](file:///D:/Projects/PROBE/docs/team/MEMBER_2_CV_TASKS.md)
-- 🎨 [docs/team/MEMBER_3_FRONTEND_TASKS.md](file:///D:/Projects/PROBE/docs/team/MEMBER_3_FRONTEND_TASKS.md)
-- 📐 [docs/team/INTEGRATION_CONTRACTS.md](file:///D:/Projects/PROBE/docs/team/INTEGRATION_CONTRACTS.md)
+- [Team ownership](docs/team/TEAM_OWNERSHIP.md)
+- [Member 2 CV tasks](docs/team/MEMBER_2_CV_TASKS.md)
+- [Member 3 frontend tasks](docs/team/MEMBER_3_FRONTEND_TASKS.md)
+- [Integration contracts](docs/team/INTEGRATION_CONTRACTS.md)
+- [Agent progress and approval history](docs/member2_agent_progress.md)
 
 ---
 
@@ -40,8 +43,17 @@ This automatically initializes:
 
 ### Running Automated Tests
 ```bash
-# Run core platform passing tests (62 passed, 17 pending CV implementation)
+# Run the complete acceptance and regression suite
 .venv\Scripts\python.exe -m pytest tests/ -v
+
+# Reproduce CPU benchmarks, a 25-task demo, exports and a simulated evaluation
+.venv\Scripts\python.exe scripts/verify_member2.py --output-dir data/runs/member2_verification
+
+# In apps/web: locked install, component behavior tests and production build
+cd apps/web
+npm ci
+npm test
+npm run build
 ```
 
 ---
@@ -63,13 +75,16 @@ Frontier multimodal models frequently hallucinate or misread visual dials and ax
 
 ## 2. Integrated Upstream Repositories
 
-VisiProof AI combines the best features of three pinned open-source repositories behind canonical, normalized Pydantic v2 data contracts:
+The manufacturing pipeline uses original in-project NumPy/OpenCV code. Adapter names retain the existing interfaces; they do not imply copied upstream implementations or official upstream benchmark results.
 
-| Component | Pinned Commit | Upstream License | Capabilities Integrated |
+| Component | Implementation | Source status | Capabilities |
 |---|---|---|---|
-| **AutoDefect-CV** | `98c5d6d` | MIT | Surface defect taxonomy (scratches, cracks, pitting/porosity, stains, and defect-free control substrates). |
-| **IndustrialDefectLib** | `f2111a5` | Academic Research | Industrial texture blending, structural anomaly synthesis, controlled local contrast & illumination variation. |
-| **MMAD** | `49db95b` | MIT | Multi-modal anomaly evaluation, fine-grained inspection questions, strict failure mode diagnosis. |
+| Manufacturing / AutoDefect adapter | Native CPU procedural generator | No upstream code or textures copied | Five defect classes, four materials, clean controls and exact masks |
+| IndustrialDefect adapter | Native CPU anomaly synthesis | No upstream code, weights or datasets copied | CutPaste, oriented scar and texture perturbation; generic anomaly labels |
+| TRACE charts | Existing pinned adapter, `5657d0dd` | Source license checked: Apache-2.0 | Chart questions; native extremum adaptation for pinned rank-1 incompatibility |
+| GRIP gauges | Existing pinned adapter, `06810232` | Source license checked: MIT | Legacy gauge generation |
+
+TRACE and GRIP source checkouts are needed only for those legacy families and their tests. Their gitlinks are preserved; the repository does not contain `.gitmodules`. See [setup](docs/SETUP.md) for source-only checkout instructions and [third-party review](docs/THIRD_PARTY.md) for reuse boundaries.
 
 ---
 
@@ -212,7 +227,4 @@ npm run build
 
 ## 8. License & Attribution
 
-- **AutoDefect-CV:** Licensed under [MIT License](https://github.com/autodefec-cv/autodefec-cv).
-- **IndustrialDefectLib:** Licensed for Academic Research.
-- **MMAD:** Licensed under [MIT License](https://github.com/mmad-benchmark/MMAD).
-- **VisiProof AI Core:** Licensed under Apache-2.0.
+See [the source and asset review](docs/THIRD_PARTY.md). This checkout has no root license file establishing a distribution grant for the VisiProof core; do not infer one from an upstream project's license. No AutoDefect, IndustrialDefectLib or MMAD source/data was copied for this implementation.

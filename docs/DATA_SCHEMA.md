@@ -1,6 +1,20 @@
 # Data Schema v2 — VisiProof AI
 
-This extends the existing `packages/benchmark/schemas.py` Pydantic v2 records rather than replacing the entire API. All structures below are **proposed migrations** and must be implemented/tested.
+This documents the existing `packages/benchmark/schemas.py` Pydantic v2 contracts. Member 2 generation and the additive post-integration statistics/provenance fields are implemented; current verification and remaining limits are in `post_integration_audit.md`. Historical migration examples below should be read alongside the current source.
+
+## Current persistence and dataset boundaries
+
+- Stable `task_id`, `run_id`, `image_id`, seed and encoded PNG SHA-256 identify persisted examples. A new run has a new run ID; replaying a seed reproduces scene pixels within the tested dependency environment, not necessarily across platforms/library versions.
+- `pipeline_version` identifies the dataset pipeline. The run/export manifest carries `generator_sources`, including native procedural, question-factory and independent-validator versions. These generated examples are controlled synthetic data, not a claim about real industrial distributions.
+- Public API task lists may include rejected tasks so people can inspect them. Public ZIPs exclude them, along with answer keys, masks, instance geometry and private validation details. Their manifest declares `export_scope=accepted_tasks` and `exported_tasks`; neutral whole-run totals are retained separately.
+- Reviewer exports retain all tasks and private annotations, source/substrate PNGs, binary/instance masks, validation and answers. Treat those bundles as privileged material. Binary/instance masks share the source image pixel coordinate system; displayed overlays must map to the displayed image rectangle.
+- Public task fields keep `evidence_refs=[]`. Private oracle inputs never enter provider prompts. Reviewer credentials are request headers, not dataset fields or URL parameters.
+- API run metadata adds actual `difficulty_distribution` buckets for levels `1`–`5`, each `{generated, accepted, rejected}`. The list implementation uses one grouped task query rather than a query per run.
+- Evaluation summaries and predictions persist nullable `is_mock`, `provider_id` and safe provenance. Summaries expose computed `evaluation_mode` (`simulated`, `live`, `unverified`). The additive SQLite migration preserves old rows and scores; only the exact historical built-in mock ID is backfilled as simulated. Other old provenance remains unknown.
+- An inference transport failure is `status=failed`, `correct=null`, with an error category. It is not an incorrect visual answer. Successful-response accuracy is N/A when no responses succeeded; empty category/difficulty buckets are also N/A. Simulated/unverified records do not enter live leaderboards.
+- New dataset metadata includes version2.0, a canonical whole-generated-public-task hash and its explicit scope, plus existing pipeline/generator versions and generation seed. Public packages add a separate hash for their accepted records. Hashing sorts by task ID, excludes `image_path`/`schema_version`, and includes IDs, public question/options, acceptance and encoded image hashes. Hashes do not promise identical run IDs across same-seed generation jobs.
+- Public list `validation_summary` contains counts and neutral rejection identifiers, or null for missing historical reports. Arbitrary diagnostic text is removed from names/codes as well as details. Public packaging reprojects cached legacy task, validation and manifest artifacts; original reviewer records remain intact.
+- Evaluation provenance records selected public-task-set, actual image-byte and complete public-prompt hashes, one-attempt request policy, dataset/generator identity, seed and optional `retry_failed_from`. A retry is a new immutable evaluation, not an overwrite or silent replacement of failed predictions.
 
 ## 1. Generation request
 

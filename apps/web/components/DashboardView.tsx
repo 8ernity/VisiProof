@@ -28,9 +28,11 @@ import {
   EvaluationSummary,
   fetchRunEvaluations,
 } from "../lib/api";
+import { acceptedDifficultyCounts, evaluationMode, liveEvaluations } from "../lib/metrics";
 
 interface DashboardViewProps {
   runs: RunSummary[];
+  selectedRunId: string | null;
   onSelectRunId: (runId: string) => void;
   onNavigate: (view: "generator" | "explorer" | "evaluation" | "results") => void;
   onRefreshRuns: () => Promise<void>;
@@ -39,15 +41,15 @@ interface DashboardViewProps {
 
 export default function DashboardView({
   runs,
+  selectedRunId,
   onSelectRunId,
   onNavigate,
   onRefreshRuns,
   reviewerKey,
 }: DashboardViewProps) {
-  const [allEvaluations, setAllEvaluations] = useState<EvaluationSummary[]>([]);
+  const [allEvaluations, setAllEvaluations] = useState<EvaluationSummary[] | null>(null);
   const [loadingEvals, setLoadingEvals] = useState(false);
   const [isRefreshing, setIsRefreshing] = useState(false);
-  const [selectedRunIndex, setSelectedRunIndex] = useState<number>(0);
   const [hoveredDiffLevel, setHoveredDiffLevel] = useState<number | null>(null);
 
   // Fetch recent evaluations across recent runs
@@ -60,18 +62,12 @@ export default function DashboardView({
     let isMounted = true;
     setLoadingEvals(true);
 
-    const recentRuns = runs.slice(0, 8);
-    Promise.allSettled(recentRuns.map((r) => fetchRunEvaluations(r.run_id)))
+    Promise.all(runs.map((r) => fetchRunEvaluations(r.run_id)))
       .then((results) => {
         if (!isMounted) return;
-        const evalsList: EvaluationSummary[] = [];
-        results.forEach((res) => {
-          if (res.status === "fulfilled" && Array.isArray(res.value)) {
-            evalsList.push(...res.value);
-          }
-        });
-        setAllEvaluations(evalsList);
+        setAllEvaluations(results.flat());
       })
+      .catch(() => { if (isMounted) setAllEvaluations(null); })
       .finally(() => {
         if (isMounted) setLoadingEvals(false);
       });
@@ -98,30 +94,28 @@ export default function DashboardView({
   }, [runs]);
 
   const totalEvaluated = useMemo(() => {
-    return allEvaluations.reduce((sum, e) => sum + (e.evaluated_tasks || e.total_tasks || 0), 0);
+    return allEvaluations?.reduce((sum, e) => sum + e.successful_requests, 0) ?? null;
   }, [allEvaluations]);
 
   const validationPassRate = useMemo(() => {
-    if (totalGenerated === 0) return "100.0%";
+    if (totalGenerated === 0) return "N/A";
     return `${((totalAccepted / totalGenerated) * 100).toFixed(1)}%`;
   }, [totalGenerated, totalAccepted]);
 
   // Best Model Accuracy (null-safe)
   const bestModelStat = useMemo(() => {
-    const validAccs = allEvaluations
-      .map((e) => e.accuracy)
-      .filter((a): a is number => a !== null && a !== undefined && !isNaN(a));
-
-    if (validAccs.length === 0) {
-      return { accuracyStr: "—", topModel: "No evaluations yet", accPct: 0 };
+    const live = liveEvaluations(allEvaluations ?? []);
+    if (live.length === 0) {
+      return { accuracyStr: "N/A", counts: "No scored live responses", topModel: "No verified live evaluations", accPct: 0 };
     }
-
-    const maxAcc = Math.max(...validAccs);
-    const topEval = allEvaluations.find((e) => e.accuracy === maxAcc);
+    const topEval = live.reduce((best, current) =>
+      current.correct_count / current.successful_requests > best.correct_count / best.successful_requests ? current : best);
+    const maxAcc = topEval.correct_count / topEval.successful_requests;
 
     return {
       accuracyStr: `${(maxAcc * 100).toFixed(1)}%`,
-      topModel: topEval?.model_id?.replace("mock_vision_v1", "Mock Vision Evaluator") || "Top Evaluated",
+      counts: `${topEval.correct_count} correct / ${topEval.successful_requests} scored`,
+      topModel: topEval.model_id,
       accPct: Math.round(maxAcc * 100),
     };
   }, [allEvaluations]);
@@ -138,29 +132,20 @@ export default function DashboardView({
       const fam = r.family || "gauges";
       if (!counts[fam]) counts[fam] = { runs: 0, tasks: 0 };
       counts[fam].runs += 1;
-      counts[fam].tasks += (r.total_accepted || r.total_generated || 0);
+      counts[fam].tasks += r.total_accepted;
     });
     return counts;
   }, [runs]);
 
   // Difficulty Distribution L1–L5
   const difficultyStats = useMemo(() => {
-    const counts: Record<number, number> = { 1: 0, 2: 0, 3: 0, 4: 0, 5: 0 };
-    runs.forEach((r) => {
-      const diffLevels = r.config?.difficulty_levels || [1, 2, 3];
-      const countPerLevel = Math.max(1, Math.floor((r.total_accepted || 10) / diffLevels.length));
-      diffLevels.forEach((lvl: number) => {
-        if (counts[lvl] !== undefined) {
-          counts[lvl] += countPerLevel;
-        }
-      });
-    });
-    const maxVal = Math.max(...Object.values(counts), 1);
+    const counts = acceptedDifficultyCounts(runs);
+    const maxVal = Math.max(...Object.values(counts ?? {}), 1);
     return { counts, maxVal };
   }, [runs]);
 
   // Active run for right rail
-  const activeRun = runs[selectedRunIndex] || runs[0] || null;
+  const activeRun = runs.find(run => run.run_id === selectedRunId) ?? null;
 
   // Standby Empty State
   if (totalRuns === 0) {
@@ -274,7 +259,7 @@ export default function DashboardView({
                 Visual intelligence, verified end-to-end.
               </h2>
               <p className="text-xs sm:text-sm text-[#6E6E7A] dark:text-[#A1A1B3] leading-relaxed">
-                {totalRuns} benchmark runs · {totalAccepted} verified tasks · {validationPassRate} verification integrity
+                {totalRuns} benchmark runs · {totalGenerated} generated · {totalAccepted} accepted · {runs.reduce((sum, run) => sum + run.total_rejected, 0)} rejected
               </p>
             </div>
 
@@ -411,7 +396,7 @@ export default function DashboardView({
                       {totalAccepted}
                     </span>
                     <span className="text-xs text-[#10B981] dark:text-emerald-400 font-bold">
-                      {validationPassRate} Validated
+                      {validationPassRate} accepted ({totalAccepted}/{totalGenerated})
                     </span>
                   </div>
                 </div>
@@ -425,8 +410,8 @@ export default function DashboardView({
               {/* Capsule Bar Chart */}
               <div className="h-36 pt-2 flex items-end justify-between gap-3 px-2">
                 {[1, 2, 3, 4, 5].map((lvl) => {
-                  const count = difficultyStats.counts[lvl] || 0;
-                  const pct = Math.max(12, Math.round((count / difficultyStats.maxVal) * 100));
+                  const count = difficultyStats.counts?.[lvl] ?? null;
+                  const pct = Math.round(((count ?? 0) / difficultyStats.maxVal) * 100);
                   const isHovered = hoveredDiffLevel === lvl;
 
                   return (
@@ -438,10 +423,10 @@ export default function DashboardView({
                     >
                       <span
                         className={`text-[10px] font-mono font-bold transition-opacity ${
-                          isHovered ? "opacity-100 text-[#16161A] dark:text-white" : "opacity-0"
+                          isHovered ? "text-[#16161A] dark:text-white" : "text-[#6E6E7A] dark:text-[#A1A1B3]"
                         }`}
                       >
-                        {count}
+                        {count ?? "N/A"}
                       </span>
 
                       {/* Sharp Track with Filled Bar Inside */}
@@ -456,7 +441,7 @@ export default function DashboardView({
                               ? "bg-[#16161A] dark:bg-white"
                               : "bg-[#27272E] dark:bg-zinc-300"
                           }`}
-                          style={{ height: `${pct}%`, minHeight: "14px" }}
+                          style={{ height: `${pct}%` }}
                         />
                       </div>
 
@@ -490,15 +475,15 @@ export default function DashboardView({
                   <div className="text-2xl font-extrabold text-[#16161A] dark:text-[#F4F4F8] tabular-nums">
                     {totalAccepted}
                   </div>
-                  <span className="text-[10px] text-emerald-600 dark:text-emerald-400 font-semibold">100% contracts</span>
+                  <span className="text-[10px] text-emerald-600 dark:text-emerald-400 font-semibold">{totalAccepted} / {totalGenerated} generated</span>
                 </div>
 
                 <div className="bento-inner p-3.5 space-y-0.5">
-                  <span className="text-[10px] font-mono uppercase text-[#6E6E7A] dark:text-[#A1A1B3] font-semibold">Evaluated</span>
+                  <span className="text-[10px] font-mono uppercase text-[#6E6E7A] dark:text-[#A1A1B3] font-semibold">Scored responses (all modes)</span>
                   <div className="text-2xl font-extrabold text-[#16161A] dark:text-[#F4F4F8] tabular-nums">
-                    {totalEvaluated}
+                    {totalEvaluated ?? "N/A"}
                   </div>
-                  <span className="text-[10px] text-[#7C69EF] dark:text-[#9182FF] font-semibold">{allEvaluations.length} evaluation runs</span>
+                  <span className="text-[10px] text-[#7C69EF] dark:text-[#9182FF] font-semibold">{allEvaluations?.length ?? "N/A"} evaluation runs</span>
                 </div>
               </div>
 
@@ -564,6 +549,7 @@ export default function DashboardView({
                     {bestModelStat.accuracyStr}
                   </span>
                 </div>
+                <p className="text-[10px] text-[#6E6E7A] dark:text-[#A1A1B3]">{bestModelStat.counts}</p>
                 <div className="w-full h-2.5 bg-[#EAEAF2] dark:bg-[#242432] rounded-[3px] overflow-hidden">
                   <div
                     className="h-full bg-[#7C69EF] dark:bg-[#9182FF] rounded-[2px] transition-all duration-500"
@@ -574,7 +560,7 @@ export default function DashboardView({
 
               <div className="pt-1 flex items-center justify-between">
                 <span className="text-[11px] text-[#6E6E7A] dark:text-[#A1A1B3]">
-                  {allEvaluations.length} evaluation runs recorded
+                  {allEvaluations?.length ?? "N/A"} evaluation runs; verified live scores only
                 </span>
                 <button
                   onClick={() => onNavigate("results")}
@@ -611,7 +597,7 @@ export default function DashboardView({
                     </div>
                   </div>
                   <span className="text-xs font-bold font-mono px-2 py-0.5 rounded-md bg-[#ECFDF5] dark:bg-emerald-950/40 text-[#065F46] dark:text-emerald-300">
-                    {activeRun.total_accepted || activeRun.total_generated || 0} tasks
+                    {activeRun.total_accepted} accepted tasks
                   </span>
                 </div>
 
@@ -674,7 +660,6 @@ export default function DashboardView({
                   <div
                     key={r.run_id}
                     onClick={() => {
-                      setSelectedRunIndex(idx);
                       onSelectRunId(r.run_id);
                     }}
                     className={`bento-inner p-3 flex items-center justify-between cursor-pointer hover-lift transition-all ${
@@ -690,7 +675,7 @@ export default function DashboardView({
                           {r.family ? r.family.replace(/_/g, " ") : "Run"}
                         </div>
                         <div className="text-[10px] text-[#6E6E7A] dark:text-[#A1A1B3] font-mono">
-                          #{r.run_id.slice(-6)} · {r.total_accepted || r.total_generated || 0} tasks
+                          #{r.run_id.slice(-6)} · {r.total_accepted} accepted tasks
                         </div>
                       </div>
                     </div>
@@ -719,13 +704,13 @@ export default function DashboardView({
             <div className="flex items-center justify-between">
               <div className="flex items-center gap-2">
                 <Activity className="w-3.5 h-3.5 text-[#7C69EF] dark:text-[#9182FF]" />
-                <h3 className="text-sm font-bold text-[#16161A] dark:text-[#F4F4F8]">Live Telemetry</h3>
+                <h3 className="text-sm font-bold text-[#16161A] dark:text-[#F4F4F8]">Evaluation activity</h3>
               </div>
               <span className="w-2 h-2 rounded-full bg-emerald-400 animate-pulse" />
             </div>
 
             <div className="space-y-2">
-              {allEvaluations.length > 0 ? (
+              {allEvaluations && allEvaluations.length > 0 ? (
                 allEvaluations.slice(0, 3).map((ev) => (
                   <div key={ev.evaluation_id} className="bento-inner p-3 space-y-1">
                     <div className="flex items-center justify-between text-xs">
@@ -733,18 +718,19 @@ export default function DashboardView({
                         {ev.model_id.replace("mock_vision_v1", "Mock Evaluator")}
                       </span>
                       <span className="font-mono font-bold text-[#7C69EF] dark:text-[#9182FF]">
-                        {ev.accuracy !== null ? `${(ev.accuracy * 100).toFixed(1)}%` : "Pending"}
+                        {ev.successful_requests > 0 ? `${(ev.correct_count / ev.successful_requests * 100).toFixed(1)}% (${ev.correct_count}/${ev.successful_requests})` : "N/A"}
                       </span>
                     </div>
                     <div className="flex items-center justify-between text-[10px] text-[#6E6E7A] dark:text-[#A1A1B3]">
-                      <span>{ev.evaluated_tasks || ev.total_tasks || 0} tasks evaluated</span>
+                      <span>{evaluationMode(ev)} · {ev.provider_id || "unknown provider"}</span>
                       <span className="font-mono">{ev.created_at ? new Date(ev.created_at).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' }) : "Active"}</span>
                     </div>
+                    <p className="text-[10px] text-[#6E6E7A] dark:text-[#A1A1B3]">{ev.successful_requests} scored · {ev.failed_requests} failed requests</p>
                   </div>
                 ))
               ) : (
                 <div className="bento-inner p-4 text-center text-xs text-[#6E6E7A] dark:text-[#A1A1B3]">
-                  No model evaluations run yet. Launch an evaluation to stream real telemetry.
+                  {allEvaluations === null ? (loadingEvals ? "Loading evaluation history…" : "Complete evaluation history unavailable. Refresh runs to retry.") : "No model evaluations run yet."}
                 </div>
               )}
             </div>

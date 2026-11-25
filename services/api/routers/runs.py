@@ -6,20 +6,20 @@ authorized reviewer task inspection, and secure public/reviewer dataset ZIP expo
 
 from __future__ import annotations
 
-import io
 from pathlib import Path
 from typing import Any, Dict, List, Literal, Optional
 from fastapi import APIRouter, Depends, Header, HTTPException, Query, Response, status
-from fastapi.responses import FileResponse, StreamingResponse
+from fastapi.responses import FileResponse
 
 from packages.benchmark.exporter import DatasetExporter
 from packages.benchmark.orchestrator import BenchmarkOrchestrator
-from packages.benchmark.schemas import GenerationSpec, RunManifest
+from packages.benchmark.schemas import GenerationSpec, RunManifest, public_run_metadata, public_validation_code
 from packages.benchmark.storage import BenchmarkStorage
 from services.api.dependencies import check_reviewer_credentials, require_reviewer_auth
+from services.api.config import settings
 
 router = APIRouter(prefix="/api/v1/runs", tags=["Runs"])
-storage = BenchmarkStorage()
+storage = BenchmarkStorage(db_path=settings.db_path, data_dir=settings.data_dir)
 orchestrator = BenchmarkOrchestrator(storage)
 
 
@@ -34,7 +34,7 @@ async def create_run(spec: GenerationSpec):
         return {
             "run_id": manifest.run_id,
             "status": "completed",
-            "manifest": manifest.model_dump(),
+            "manifest": public_run_metadata(manifest.model_dump()),
         }
     except ValueError as e:
         raise HTTPException(status_code=400, detail=str(e))
@@ -47,7 +47,7 @@ async def create_run(spec: GenerationSpec):
 @router.get("", response_model=List[Dict[str, Any]])
 async def list_runs():
     """List all benchmark runs in descending order."""
-    return storage.list_runs()
+    return [public_run_metadata(record) for record in storage.list_runs()]
 
 
 @router.get("/{run_id}", response_model=Dict[str, Any])
@@ -56,7 +56,7 @@ async def get_run_details(run_id: str):
     run_meta = storage.get_run(run_id)
     if not run_meta:
         raise HTTPException(status_code=404, detail=f"Run '{run_id}' not found.")
-    return run_meta
+    return public_run_metadata(run_meta)
 
 
 @router.get("/{run_id}/tasks", response_model=List[Dict[str, Any]])
@@ -96,10 +96,12 @@ async def get_public_task_details(run_id: str, task_id: str):
     val_data = review_data.get("validation")
     if val_data and "checks" in val_data:
         sanitized_checks = [
-            {"name": c.get("name"), "passed": c.get("passed"), "details": "Check passed" if c.get("passed") else f"Check failed: {c.get('name')}"}
+            {"name": public_validation_code(c.get("name")), "passed": c.get("passed"),
+             "details": "Check passed" if c.get("passed") else f"Check failed: {public_validation_code(c.get('name'))}"}
             for c in val_data.get("checks", [])
         ]
         val_data["checks"] = sanitized_checks
+        val_data["rejection_codes"] = sorted({public_validation_code(code) for code in val_data.get("rejection_codes", [])})
 
     task_data = dict(review_data["task"])
     task_data["evidence_refs"] = []
@@ -245,8 +247,8 @@ async def export_run_dataset(
     )
 
     filename = f"{run_id}_dataset{'_with_answers' if include_answer_key else ''}_{format}.zip"
-    return StreamingResponse(
-        io.BytesIO(zip_bytes),
+    return Response(
+        content=zip_bytes,
         media_type="application/zip",
         headers={"Content-Disposition": f'attachment; filename="{filename}"'},
     )

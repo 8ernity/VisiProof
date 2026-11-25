@@ -8,6 +8,7 @@ from __future__ import annotations
 
 import asyncio
 import base64
+import hashlib
 import json
 import math
 import os
@@ -24,11 +25,51 @@ from .schemas import (
     EvaluationSummary,
     ModelPrediction,
     TaskRecord,
+    public_task_set_sha256,
 )
+
+DEFAULT_MODEL_IDS = {"mock": "mock_vision_v1", "openrouter": "google/gemini-2.5-flash", "openai": "gpt-6-luna"}
+
+
+def vision_prompt(question: str) -> str:
+    return f"{question}\n\nPlease provide a direct, concise answer. State your final answer clearly on the last line."
+
+
+def public_question(task: TaskRecord) -> str:
+    return task.question + ("\n\nOptions:\n" + "\n".join(task.options) if task.options else "")
+
+
+def task_request_provenance(task: TaskRecord, base_dir: Path) -> Dict[str, Any]:
+    """Hash the actual bytes and public prompt, never answer keys or private geometry."""
+    try:
+        image_hash = hashlib.sha256((base_dir / task.image_path).read_bytes()).hexdigest()
+    except OSError:
+        image_hash = None
+    return {"image_sha256": image_hash,
+            "prompt_sha256": hashlib.sha256(vision_prompt(public_question(task)).encode("utf-8")).hexdigest()}
+
+
+def failure_category(error: str) -> str:
+    lowered = error.lower()
+    if "timed out" in lowered or "timeout" in lowered:
+        return "timeout"
+    if "http 429" in lowered:
+        return "rate_limit"
+    if "http 401" in lowered or "http 403" in lowered or "key is not configured" in lowered:
+        return "authentication"
+    if "http " in lowered:
+        return "http_error"
+    if "response" in lowered or "completion" in lowered:
+        return "invalid_response"
+    if "image file" in lowered:
+        return "image_unavailable"
+    return "provider_error"
 
 
 class BaseVisionProvider(ABC):
     """Abstract base class for vision model providers."""
+
+    provider_id = "unknown"
 
     @abstractmethod
     async def predict(self, image_path: Path, question: str) -> Tuple[str, float, Optional[int], Optional[str]]:
@@ -42,6 +83,8 @@ class BaseVisionProvider(ABC):
 
 class MockVisionProvider(BaseVisionProvider):
     """Offline test vision provider for testing evaluation workflows without external API keys."""
+
+    provider_id = "mock"
 
     def __init__(self, accuracy_rate: float = 0.8, latency_ms: float = 120.0):
         self.model_id = "mock_vision_v1"
@@ -82,41 +125,40 @@ class MockVisionProvider(BaseVisionProvider):
         return f"Based on the visual evidence, the final answer is: {ans}", self.latency_ms, 45, None
 
 
-class OpenRouterVisionProvider(BaseVisionProvider):
-    """Connects to OpenRouter multimodal API with server-side API key handling and retries."""
+class _ChatCompletionsVisionProvider(BaseVisionProvider):
+    """Shared public message and response handling for the two fixed HTTP transports."""
 
-    def __init__(self, model_id: str, api_key: Optional[str] = None, timeout_s: float = 30.0, max_retries: int = 3):
+    def __init__(self, model_id: str, api_key: Optional[str] = None, timeout_s: float = 30.0, max_retries: int = 1):
         self.model_id = model_id
-        self.api_key = api_key or os.environ.get("OPENROUTER_API_KEY", "")
-        self.timeout_s = timeout_s
-        self.max_retries = max_retries
+        self.api_key = (api_key if api_key is not None else os.environ.get(self.api_key_env, "")).strip()
+        self.timeout_s = min(max(timeout_s, 0.01), 120.0)
+        self.max_retries = 1  # Keep the constructor argument compatible; automatic paid retries are disabled.
 
     async def predict(self, image_path: Path, question: str) -> Tuple[str, float, Optional[int], Optional[str]]:
+        self.last_request_metadata = {"transport_attempts": 0}
         if not self.api_key:
-            return "", 0.0, None, "OpenRouter API key is not configured."
+            return "", 0.0, None, f"{self.provider_name} API key is not configured."
 
         if not image_path.exists():
-            return "", 0.0, None, f"Image file not found: {image_path}"
+            return "", 0.0, None, "Image file not found."
 
         try:
             with image_path.open("rb") as f:
-                b64_data = base64.b64encode(f.read()).decode("utf-8")
-        except Exception as e:
-            return "", 0.0, None, f"Failed to read image file: {str(e)}"
+                image_bytes = f.read()
+                b64_data = base64.b64encode(image_bytes).decode("utf-8")
+        except OSError:
+            return "", 0.0, None, "Failed to read image file."
 
         data_url = f"data:image/png;base64,{b64_data}"
 
         headers = {
             "Authorization": f"Bearer {self.api_key}",
-            "HTTP-Referer": "https://github.com/innodata/visual-task-factory",
-            "X-Title": "Visual Task Factory",
             "Content-Type": "application/json",
         }
+        if self.provider_id == "openrouter":
+            headers.update({"HTTP-Referer": "https://github.com/8ernity/VisiProof", "X-Title": "VisiProof AI"})
 
-        prompt_text = (
-            f"{question}\n\n"
-            "Please provide a direct, concise answer. State your final answer clearly on the last line."
-        )
+        prompt_text = vision_prompt(question)
 
         payload = {
             "model": self.model_id,
@@ -129,47 +171,64 @@ class OpenRouterVisionProvider(BaseVisionProvider):
                     ],
                 }
             ],
-            "max_tokens": 300,
-            "temperature": 0.0,
+            **self.request_parameters(),
         }
+        self.last_request_metadata.update({
+            "image_sha256": hashlib.sha256(image_bytes).hexdigest(),
+            "prompt_sha256": hashlib.sha256(prompt_text.encode("utf-8")).hexdigest(),
+        })
 
-        # Execute with exponential backoff on rate limits
-        last_error = ""
-        for attempt in range(self.max_retries):
-            t0 = time.time()
+        started = time.perf_counter()
+        self.last_request_metadata["transport_attempts"] = 1
+        try:
+            async with httpx.AsyncClient(timeout=self.timeout_s) as client:
+                resp = await client.post(self.endpoint, headers=headers, json=payload)
+            latency = round((time.perf_counter() - started) * 1000, 2)
+            self.last_request_metadata["http_status"] = resp.status_code
+            if resp.status_code != 200:
+                return "", latency, None, f"HTTP {resp.status_code}: {self.provider_name} request failed."
             try:
-                async with httpx.AsyncClient(timeout=self.timeout_s) as client:
-                    resp = await client.post(
-                        "https://openrouter.ai/api/v1/chat/completions",
-                        headers=headers,
-                        json=payload,
-                    )
-                latency = round((time.time() - t0) * 1000, 2)
+                data = resp.json()
+                content = data["choices"][0]["message"]["content"]
+                tokens = data.get("usage", {}).get("total_tokens")
+                returned_model = data.get("model")
+            except (ValueError, KeyError, IndexError, TypeError, AttributeError):
+                return "", latency, None, "Invalid response returned by provider."
+            if (isinstance(returned_model, str) and re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9._:/+-]{0,199}", returned_model)
+                and returned_model != self.api_key and not returned_model.startswith("sk-")):
+                self.last_request_metadata["returned_model_id"] = returned_model
+            if not isinstance(content, str) or not content.strip():
+                return "", latency, None, "Empty or non-text response returned by provider."
+            return content, latency, tokens if type(tokens) is int and tokens >= 0 else None, None
+        except httpx.TimeoutException:
+            error = f"Request timed out after {self.timeout_s}s."
+        except Exception:
+            error = f"{self.provider_name} transport request failed."
+        return "", round((time.perf_counter() - started) * 1000, 2), None, error
 
-                if resp.status_code == 200:
-                    data = resp.json()
-                    choices = data.get("choices", [])
-                    if choices:
-                        content = choices[0].get("message", {}).get("content", "")
-                        usage = data.get("usage", {}).get("total_tokens")
-                        return content, latency, usage, None
-                    return "", latency, None, "Empty completion returned by provider."
 
-                if resp.status_code == 429 and attempt < self.max_retries - 1:
-                    wait_time = (2 ** attempt) * 1.5
-                    await asyncio.sleep(wait_time)
-                    continue
+class OpenRouterVisionProvider(_ChatCompletionsVisionProvider):
+    """One request to OpenRouter, with its own credential and no fallback."""
 
-                last_error = f"HTTP {resp.status_code}: {resp.text[:200]}"
-            except httpx.TimeoutException:
-                last_error = f"Request timed out after {self.timeout_s}s."
-            except Exception as e:
-                last_error = f"API error: {str(e)}"
+    provider_id = "openrouter"
+    provider_name = "OpenRouter"
+    api_key_env = "OPENROUTER_API_KEY"
+    endpoint = "https://openrouter.ai/api/v1/chat/completions"
 
-            if attempt < self.max_retries - 1:
-                await asyncio.sleep(1.0)
+    def request_parameters(self) -> Dict[str, Any]:
+        return {"max_tokens": 300, "temperature": 0.0, "provider": {"allow_fallbacks": False}}
 
-        return "", 0.0, None, last_error
+
+class OpenAIVisionProvider(_ChatCompletionsVisionProvider):
+    """One direct OpenAI request, using a separate credential and endpoint."""
+
+    provider_id = "openai"
+    provider_name = "OpenAI"
+    api_key_env = "OPENAI_API_KEY"
+    endpoint = "https://api.openai.com/v1/chat/completions"
+
+    def request_parameters(self) -> Dict[str, Any]:
+        return {"max_completion_tokens": 300, "reasoning_effort": "none"}
 
 
 def normalize_text(text: str) -> str:
@@ -463,13 +522,48 @@ class MultimodalEvaluator:
         """Evaluate a single task against the configured vision provider."""
         img_full_path = base_dir / task.image_path
 
-        # Send request to provider (NEVER pass answer key)
-        resp_text, latency, tokens, err = await self.provider.predict(
-            image_path=img_full_path,
-            question=task.question,
-        )
-
         model_id = getattr(self.provider, "model_id", "vision_model")
+        provenance = {"source": "evaluation_engine", "requested_model_id": model_id,
+                      **task_request_provenance(task, base_dir)}
+        identity = {
+            "is_mock": isinstance(self.provider, MockVisionProvider),
+            "provider_id": getattr(self.provider, "provider_id", "unknown"),
+            "provenance": provenance,
+        }
+        started = time.perf_counter()
+        self.provider.last_request_metadata = {}
+        try:
+            # Only the public image/question/options enter the request; never the answer key.
+            result = await asyncio.wait_for(self.provider.predict(
+                image_path=img_full_path, question=public_question(task)),
+                timeout=min(max(getattr(self.provider, "timeout_s", 30.0), 0.01), 120.0))
+            if not isinstance(result, tuple) or len(result) != 4:
+                result = ("", None, None, "Invalid response returned by provider.")
+            resp_text, latency, tokens, err = result
+            if err is not None and not isinstance(err, str):
+                err = "Invalid error response returned by provider."
+            if not err and (not isinstance(resp_text, str) or not resp_text.strip()):
+                err = "Empty or non-text response returned by provider."
+        except (asyncio.TimeoutError, httpx.TimeoutException):
+            resp_text, latency, tokens, err = "", None, None, "Provider request timed out."
+        except Exception:
+            # Exception text may contain credentials, URLs or request bodies.
+            resp_text, latency, tokens, err = "", None, None, "Provider request failed."
+        if not isinstance(latency, (int, float)) or isinstance(latency, bool) or not math.isfinite(latency) or latency < 0:
+            latency = round((time.perf_counter() - started) * 1000, 2)
+        tokens = tokens if type(tokens) is int and tokens >= 0 else None
+        metadata = getattr(self.provider, "last_request_metadata", {})
+        for field in ("transport_attempts", "http_status"):
+            if type(metadata.get(field)) is int:
+                provenance[field] = metadata[field]
+        for field in ("image_sha256", "prompt_sha256"):
+            if isinstance(metadata.get(field), str) and re.fullmatch(r"[0-9a-f]{64}", metadata[field]):
+                provenance[field] = metadata[field]
+        if isinstance(metadata.get("returned_model_id"), str):
+            provenance["returned_model_id"] = metadata["returned_model_id"]
+        if isinstance(self.provider, MockVisionProvider):
+            provenance["transport_attempts"] = 0
+        provenance["request_status"] = "failed" if err else "succeeded"
 
         if err:
             # API failure: must be recorded as 'failed', NEVER as incorrect
@@ -477,6 +571,7 @@ class MultimodalEvaluator:
                 evaluation_id=evaluation_id,
                 task_id=task.task_id,
                 model_id=model_id,
+                **identity,
                 response_text="",
                 parsed_answer=None,
                 status="failed",
@@ -485,6 +580,7 @@ class MultimodalEvaluator:
                 scoring_rule_version="v2_strict",
                 correct=None,
                 error_message=err,
+                error_category=failure_category(err),
             )
 
         # Parse and score
@@ -500,6 +596,7 @@ class MultimodalEvaluator:
             evaluation_id=evaluation_id,
             task_id=task.task_id,
             model_id=model_id,
+            **identity,
             response_text=resp_text,
             parsed_answer=parsed,
             status="succeeded",
@@ -525,11 +622,16 @@ class MultimodalEvaluator:
         task_type_stats: Dict[str, Dict[str, int]] = {}
 
         for task in tasks:
-            if task.task_id not in answer_keys:
-                continue
-
-            ans_key = answer_keys[task.task_id]
-            pred = await self.evaluate_task(evaluation_id, task, ans_key, base_dir)
+            ans_key = answer_keys.get(task.task_id)
+            if ans_key is None:
+                pred = ModelPrediction(evaluation_id=evaluation_id, task_id=task.task_id,
+                    model_id=getattr(self.provider, "model_id", "vision_model"),
+                    is_mock=isinstance(self.provider, MockVisionProvider),
+                    provider_id=getattr(self.provider, "provider_id", "unknown"), status="failed",
+                    correct=None, error_message="Scoring key is unavailable.", error_category="scoring_unavailable",
+                    provenance={**task_request_provenance(task, base_dir), "request_status": "not_sent", "transport_attempts": 0})
+            else:
+                pred = await self.evaluate_task(evaluation_id, task, ans_key, base_dir)
             predictions.append(pred)
 
             diff_key = f"Level {task.difficulty}"
@@ -590,6 +692,13 @@ class MultimodalEvaluator:
             run_id=run_id,
             model_id=model_id,
             is_mock=is_mock,
+            provider_id=getattr(self.provider, "provider_id", "unknown"),
+            provenance={"source": "evaluation_engine", "requested_model_id": model_id,
+                        "task_ids": [prediction.task_id for prediction in predictions],
+                        "task_set_sha256": public_task_set_sha256(tasks),
+                        "returned_model_ids": sorted({prediction.provenance["returned_model_id"] for prediction in predictions
+                                                       if prediction.provenance.get("returned_model_id")}),
+                        "request_policy": "one_attempt_per_task"},
             total_tasks=total_tasks,
             evaluated_tasks=len(predictions),
             successful_requests=successful,

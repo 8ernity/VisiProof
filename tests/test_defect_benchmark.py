@@ -31,8 +31,11 @@ def test_client():
 # MEMBER 1 (CORE PLATFORM) INTEGRATION & SECURITY TESTS
 # ==============================================================================
 
-def test_manufacturing_defects_orchestrator_reports_pending_cv(tmp_path):
-    """Verify that requesting manufacturing_defects explicitly reports pending Member 2 CV implementation."""
+def test_manufacturing_defects_orchestrator_reports_pending_cv(tmp_path, monkeypatch):
+    """An unavailable renderer still reports its dependency error explicitly."""
+    def unavailable(*args, **kwargs):
+        raise NotImplementedError("Computer Vision module pending Member 2 implementation")
+    monkeypatch.setattr(DefectGenerator, "generate_scene", unavailable)
     storage = BenchmarkStorage(db_path=tmp_path / "test.db", data_dir=tmp_path)
     orchestrator = BenchmarkOrchestrator(storage=storage)
     spec = GenerationSpec(
@@ -47,8 +50,11 @@ def test_manufacturing_defects_orchestrator_reports_pending_cv(tmp_path):
     assert "Computer Vision module pending Member 2 implementation" in str(exc_info.value)
 
 
-def test_manufacturing_defects_api_returns_503_service_unavailable(test_client):
-    """Verify API returns HTTP 503 when manufacturing_defects is requested while CV is pending."""
+def test_manufacturing_defects_api_returns_503_service_unavailable(test_client, monkeypatch):
+    """Preserve the API's 503 contract when a renderer is unavailable."""
+    def unavailable(*args, **kwargs):
+        raise NotImplementedError("Computer Vision module pending Member 2 implementation")
+    monkeypatch.setattr(DefectGenerator, "generate_scene", unavailable)
     spec = {
         "family": "manufacturing_defects",
         "task_types": ["identification"],
@@ -80,7 +86,6 @@ def test_reviewer_mask_endpoint_security(test_client):
 # MEMBER 2 (COMPUTER VISION & BENCHMARK) ACCEPTANCE TESTS — PENDING IMPLEMENTATION
 # ==============================================================================
 
-@pytest.mark.skip(reason="Pending Member 2 Computer Vision implementation: Surface texture generation")
 def test_surface_texture_generation():
     """Verify procedural surface textures generate valid (H, W, 3) uint8 RGB arrays."""
     for surf in [SurfaceType.BRUSHED_STEEL, SurfaceType.MILLED_ALUMINUM, SurfaceType.CERAMIC_TILE, SurfaceType.GALVANIZED_STEEL]:
@@ -91,7 +96,6 @@ def test_surface_texture_generation():
         assert np.mean(img) < 250.0  # Not washed out
 
 
-@pytest.mark.skip(reason="Pending Member 2 Computer Vision implementation: Defect classes generation")
 def test_defect_classes_generation():
     """Verify each supported defect class generates valid instance annotations and masks."""
     classes = ["scratch", "crack", "dent", "pitting", "stain", "none"]
@@ -119,7 +123,6 @@ def test_defect_classes_generation():
             assert inst.quadrant in ["top-left", "top-right", "bottom-left", "bottom-right"]
 
 
-@pytest.mark.skip(reason="Pending Member 2 Computer Vision implementation: 3D dent physics rendering")
 def test_dent_3d_physics_rendering():
     """Verify physical 3D indentation rendering with specular highlights and shadow depression."""
     gen = DefectGenerator(width=256, height=256, seed=77)
@@ -132,7 +135,6 @@ def test_dent_3d_physics_rendering():
     assert np.max(diff) > 25.0
 
 
-@pytest.mark.skip(reason="Pending Member 2 Computer Vision implementation: PRNG seed reproducibility")
 def test_seed_reproducibility():
     """Ensure identical seed produces 100% bitwise identical image, mask, and annotations."""
     gen1 = DefectGenerator(width=256, height=256, seed=42)
@@ -148,7 +150,6 @@ def test_seed_reproducibility():
     assert s1.defect_count == s2.defect_count
 
 
-@pytest.mark.skip(reason="Pending Member 2 Computer Vision implementation: Question categories L1-L5")
 def test_five_question_categories():
     """Verify all 5 question categories produce valid tasks and oracle answers."""
     gen = DefectGenerator(width=256, height=256, seed=99)
@@ -163,7 +164,6 @@ def test_five_question_categories():
         assert challenge_img.shape == (256, 256, 3)
 
 
-@pytest.mark.skip(reason="Pending Member 2 Computer Vision implementation: Independent validation positive")
 def test_independent_validation_positive():
     """Verify valid scene and questions pass independent validator checks."""
     gen = DefectGenerator(width=256, height=256, seed=55)
@@ -179,7 +179,6 @@ def test_independent_validation_positive():
     assert report["checks"]["answer_recomputation"]["status"] == "passed"
 
 
-@pytest.mark.skip(reason="Pending Member 2 Computer Vision implementation: Independent validation tampered answer check")
 def test_independent_validation_negative_tampered_answer():
     """Negative test: Tampered reference answer (count + 1) is rejected by validator."""
     gen = DefectGenerator(width=256, height=256, seed=55)
@@ -196,7 +195,6 @@ def test_independent_validation_negative_tampered_answer():
     assert report["checks"]["answer_recomputation"]["status"] == "failed"
 
 
-@pytest.mark.skip(reason="Pending Member 2 Computer Vision implementation: Independent validation corrupted mask check")
 def test_independent_validation_negative_corrupted_mask():
     """Negative test: Zeroed-out mask fails component count verification."""
     gen = DefectGenerator(width=256, height=256, seed=55)
@@ -209,7 +207,6 @@ def test_independent_validation_negative_corrupted_mask():
     assert checks["component_count_match"]["status"] == "failed"
 
 
-@pytest.mark.skip(reason="Pending Member 2 Computer Vision implementation: Full manufacturing defects generation run")
 def test_orchestrator_manufacturing_defects_run(tmp_path):
     """Test full orchestrator generation run for manufacturing_defects."""
     db_file = tmp_path / "test.db"
@@ -230,7 +227,6 @@ def test_orchestrator_manufacturing_defects_run(tmp_path):
     assert "manufacturing_defects" in manifest.family_distribution
 
 
-@pytest.mark.skip(reason="Pending Member 2 Computer Vision implementation: Tampered comparison answer check")
 def test_independent_validation_negative_tampered_comparison_answer():
     """Negative test: Inverted comparison answer (Defect A vs B) is rejected by validator."""
     gen = DefectGenerator(width=256, height=256, seed=42)
@@ -248,7 +244,6 @@ def test_independent_validation_negative_tampered_comparison_answer():
     assert report["checks"]["answer_recomputation"]["status"] == "failed"
 
 
-@pytest.mark.skip(reason="Pending Member 2 Computer Vision implementation: Tampered bbox check")
 def test_independent_validation_negative_tampered_bbox():
     """Negative test: Falsified bounding box annotation fails independent geometry check."""
     gen = DefectGenerator(width=256, height=256, seed=42)
@@ -262,7 +257,6 @@ def test_independent_validation_negative_tampered_bbox():
     assert any(inst.get("status") == "failed" and "Bbox" in inst.get("reason", "") for inst in checks["instances"])
 
 
-@pytest.mark.skip(reason="Pending Member 2 Computer Vision implementation: Corrupted area check")
 def test_independent_validation_negative_corrupted_area():
     """Negative test: Falsified instance area px fails independent mask count check."""
     gen = DefectGenerator(width=256, height=256, seed=42)
@@ -276,7 +270,6 @@ def test_independent_validation_negative_corrupted_area():
     assert any(inst.get("status") == "failed" and "Area mismatch" in inst.get("reason", "") for inst in checks["instances"])
 
 
-@pytest.mark.skip(reason="Pending Member 2 Computer Vision implementation: Single defect comparison precondition check")
 def test_independent_validation_negative_single_defect_comparison():
     """Negative test: Comparison task on a single-defect scene violates precondition and is rejected."""
     gen = DefectGenerator(width=256, height=256, seed=12)
@@ -291,7 +284,6 @@ def test_independent_validation_negative_single_defect_comparison():
     assert report["checks"]["comparison_precondition"]["status"] == "failed"
 
 
-@pytest.mark.skip(reason="Pending Member 2 Computer Vision implementation: Comparison tie margin check")
 def test_independent_validation_negative_tie_comparison():
     """Negative test: Ambiguous tie (<5% area difference) is rejected by validator."""
     gen = DefectGenerator(width=256, height=256, seed=22)
@@ -330,7 +322,6 @@ def test_independent_validation_negative_tie_comparison():
     assert report["checks"]["ambiguity_tie_check"]["status"] == "failed"
 
 
-@pytest.mark.skip(reason="Pending Member 2 Computer Vision implementation: L1 to L5 difficulty differentiation")
 def test_difficulty_differentiation_l1_to_l5():
     """Verify that L1 to L5 produce distinct questions and cognitive complexity."""
     gen = DefectGenerator(width=256, height=256, seed=33)
@@ -347,7 +338,6 @@ def test_difficulty_differentiation_l1_to_l5():
     assert questions_by_level[5] != questions_by_level[3]
 
 
-@pytest.mark.skip(reason="Pending Member 2 Computer Vision implementation: Resolution and blur controls")
 def test_defect_generator_resolution_and_blur():
     """Verify resolution and blur controls are respected during synthesis."""
     gen = DefectGenerator(width=320, height=240, seed=77)
@@ -358,7 +348,6 @@ def test_defect_generator_resolution_and_blur():
     assert scene.render_conditions["blur"] == "gaussian"
 
 
-@pytest.mark.skip(reason="Pending Member 2 Computer Vision implementation: IndustrialDefectAdapter CutPaste synthesis")
 def test_industrial_defect_adapter_cutpaste():
     """Verify IndustrialDefectAdapter produces real non-empty synthetic anomalies with CutPaste."""
     adapter = IndustrialDefectAdapter(width=256, height=256)

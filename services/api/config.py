@@ -17,6 +17,7 @@ class Settings(BaseModel):
     db_path: Path = Path(os.getenv("DB_PATH", "./data/benchmark.db")).resolve()
     max_tasks_per_run: int = int(os.getenv("MAX_TASKS_PER_RUN", "100"))
     openrouter_api_key: str = os.getenv("OPENROUTER_API_KEY", "")
+    openai_api_key: str = os.getenv("OPENAI_API_KEY", "")
     reviewer_api_key: str = os.getenv("REVIEWER_API_KEY", "")
 
     def validate_security(self) -> None:

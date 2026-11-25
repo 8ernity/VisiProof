@@ -1,272 +1,122 @@
-# VisiProof AI — Final Verification & Readiness Report
-**Innodata Hackathon Track 2: Visual Task Factory**  
-**Document Version:** 2.1.0  
-**Verification Date:** November 22, 2026  
-**Status:** PASS — PRODUCTION & HACKATHON DEMO READY  
+# VisiProof AI — Member 2 Final Verification Report
 
----
+**Later frontend/backend test addendum:** At committed revision `8173277` on `Talukdar`, a fresh run passed 359 backend tests, the frontend production build and 46 live HTTP assertions. Real browser checks also found unresolved analytics, export-labeling, overlay, storage-configuration and UI defects. See [the detailed frontend/backend testing report](docs/FRONTEND_BACKEND_TEST_REPORT.md). The earlier Member 2 approval below does not certify these broader frontend behaviors. No application source fixes were made during that testing session.
 
-## 1. Executive Summary
+Verification date: 2026-11-23, Asia/Calcutta. Starting and final HEAD: `32a19b9604678fa0b37855b5be28c0fabb21e64b`.
 
-This document presents the complete audit, remediation, security hardening, and end-to-end verification of **VisiProof AI**, a synthetic visual intelligence benchmarking platform tailored for **manufacturing surface quality inspection**.
+**Member 2 implementation: PASS.** Exactly three specialized implementation agents worked under supervisor review. All required gates passed after corrections. Changes remain uncommitted; no pushes or paid model calls were performed. This report supersedes the historical readiness claims in earlier reports and does not certify production deployment or industrial realism.
 
-The platform has been audited against the official criteria in `VisiProof_AI_Project_Guide.pdf` and the Innodata Hackathon Track 2 guidelines. Every previously identified P0 and P1 defect—including predictable developer credentials, benchmark answer leakage via public exports, unbounded resource exhaustion vectors, defect instance overlapping/geometry merging, difficulty flattening, ignored generation controls, and stubbed adapters—has been completely repaired, hardened with independent metamorphic checks, and confirmed through comprehensive automated test execution.
+## Executed results
 
-### Key Metrics
-- **Automated Test Suite Status:** **78 passed / 78 tests (100% pass rate)** in 131.78s.
-- **Defect Placement Reliability:** **100/100 multi-defect scenes passed (100% pass rate)** with zero overlapping masks, tight bounding boxes (<1px delta), and 100% connected-component match.
-- **Metamorphic Security Tests:** 15/15 passed (blacklisted keys rejected, unauthorized exports blocked, oversized dimensions capped, public answer leakage strictly eliminated).
-- **Frontend Architecture:** Next.js 15.5.29 App Router, React 19, Tailwind CSS v3 with 4-way volumetric claymorphism, zero layout overflows or scrollbar regressions. Clean production build (`npm run build`) completed with 0 errors.
-- **Backend Architecture:** FastAPI 0.115+, Pydantic v2 data models, SQLite thread-safe persistence, OpenCV 4.10+ independent ground-truth oracle. Live and healthy on `http://127.0.0.1:8000/api/v1/health`.
-- **Zero Answer Leakage:** Public `TaskRecord` schemas strip `evidence_refs = []` and ground-truth coordinates; privileged information resides exclusively in `AnswerKeyRecord`.
+| Check | Result | Evidence |
+|---|---|---|
+| Full Python regression | PASS: 359 passed, 0 failed, 0 skipped; 63.21s | `python -m pytest tests/ -q --tb=short`; JUnit `regression.xml` in the delivered evidence directory |
+| Original Member 2 acceptance | PASS: all 17 previously skipped CV tests enabled; original acceptance file has 20 passing tests | `tests/test_defect_benchmark.py`; original assertions preserved |
+| Focused final adapter + integration gate | PASS: 26 passed; 44.36s | `tests/test_trace_adapter.py`, `tests/test_member2_integration.py` |
+| Frontend production build | PASS | `npm ci`, `npm run build`; compilation, TypeScript checks and static generation succeeded |
+| Python dependency consistency | PASS | `python -m pip check`; tested versions in `requirements.lock.txt` |
+| Deterministic synthesis / clean controls / malformed inputs | PASS | Generation, adapter and original acceptance suites |
+| All question categories and L1–L5 | PASS | Unit fixtures, real-scene integration and 25-combination demo |
+| Saved image colors / file hashes / private scene replay | PASS | Supervisor integration tests compare saved RGB pixels and SHA-256 values, reload scenes and reject corrupted masks |
+| Public exports / reviewer authorization / offline evaluation | PASS | JSONL and Parquet tests, accepted-only images and validation, 401/403 negative requests and authorized mask retrieval |
+| Two live model evaluations | NOT RUN | No billed calls authorized; offline results explicitly marked SIMULATED |
+| Interactive browser / mobile / accessibility walkthrough | NOT TESTED | Build and API tests do not establish these behaviors |
+| Frontend dependency audit | FOLLOW-UP | Existing lockfile reports 1 high and 1 moderate finding via Next/PostCSS; 0 critical. Framework dependency versions unchanged |
 
----
+A pristine copy of the starting revision, executed after dependencies and pinned legacy sources were restored, returned **60 passed, 17 skipped, 2 failed in 31.20s**. Both failures were TRACE maximum/minimum rank-1 construction incompatibilities. The native adapter compatibility fix resolves them without changing upstream source or pinned commits. The final suite has no regression failures. One dependency deprecation warning remains for Starlette's httpx TestClient integration.
 
-## 2. Issues Remediated Matrix
+## Agent implementations and approval history
 
-| Priority | Issue / Defect Description | Root Cause | Remediated Implementation | Verification Evidence |
-| :--- | :--- | :--- | :--- | :--- |
-| **P0** | **Predictable reviewer credentials & fallback keys** | Hardcoded `REVIEWER_DEV_KEY_2026` in config and UI components | Removed fallback key; implemented dynamic cryptographically random key generation (`secrets.token_urlsafe(24)` in `start.bat`), key blacklist (`REVIEWER_DEV_KEY_2026`, `admin`, etc.), and constant-time `hmac.compare_digest` in `services/api/dependencies.py`. | **VERIFIED** (`test_blacklisted_dev_key_rejected`, `test_no_hardcoded_reviewer_key_in_frontend_source`) |
-| **P0** | **Public metadata exposes answer keys & instance geometry** | `evidence_refs` and instance arrays populated directly in public `TaskRecord` | Added `to_public_safe()` in `TaskRecord` to strip `evidence_refs = []`. Ground truth moved strictly to privileged `AnswerKeyRecord.oracle_inputs["evidence_refs"]`. Public JSONL and Parquet exporters call `to_public_safe()`. | **VERIFIED** (`test_evidence_refs_leakage_prevented_in_public_export`, `test_public_safe_sanitization`) |
-| **P0** | **Resource exhaustion via unbounded resolution / counts** | Missing dimension and count bounds in Pydantic models | Added strict Pydantic v2 validators in `packages/benchmark/schemas.py`: resolution bounds `64 <= W, H <= 2048`, max total megapixels <= 4.0 MP, count capped at 100. Negative values and 20,000x20,000 requests rejected with HTTP 422. | **VERIFIED** (`test_resource_exhaustion_dimensions_rejected`, `test_oversized_generation_count_rejected`) |
-| **P0** | **Defect instance overlap & connected-component merging** | Naive center-distance sampling allowed bounding boxes and masks of multiple defects to collide and merge into 1 connected component | Implemented candidate mask collision check with morphological dilation (`cv2.dilate` with 45–75px separation kernel) in `packages/benchmark/defects/generation.py`. Recomputed tight bbox, exact pixel area, and centroid post-rendering. | **VERIFIED** (100/100 multi-defect scenes passed; `test_defect_classes_generation`) |
-| **P0** | **Incorrect comparison answers pass validation** | Ground-truth validator read `ref_answer` without recomputing actual pixel areas from `scene.instance_mask` | `IndependentDefectValidator.validate_task_and_answer()` recomputes pixel counts `np.count_nonzero(scene.instance_mask == val)` for both instances and derives `expected_winner`. Any tampered answer is rejected. | **VERIFIED** (`test_independent_validation_negative_tampered_comparison_answer`) |
-| **P0** | **Corrupted bounding boxes & areas pass validation** | Validator only checked if coordinates were within `[0, W, H]`; never verified tight bbox against mask coordinates | Recomputes tight bbox `[x_min, y_min, w, h]`, area, and centroid directly from `np.argwhere(inst_mask)`. Rejects if bbox delta > 1px or area delta > 2px. | **VERIFIED** (`test_independent_validation_negative_tampered_bbox`, `test_independent_validation_negative_corrupted_area`) |
-| **P0** | **Unanswerable comparison tasks accepted** | Tasks generated `"equal"` when `< 2` defects were present, and ties (<5% area delta) were permitted | Enforced strict precondition `len(scene.instances) >= 2`. Rejects scenes with `< 2` defects with `comparison_precondition` failure. Strictly enforces 5% delta threshold. | **VERIFIED** (`test_independent_validation_negative_single_defect_comparison`, `test_independent_validation_negative_tie_comparison`) |
-| **P1** | **Missing dependencies & eager adapter imports** | Missing `opencv-python-headless` and `python-dotenv` in requirements; eager adapter imports failed when optional libs absent | Added missing packages to `requirements.txt`. Implemented lazy module resolution via `__getattr__` in `packages/benchmark/adapters/__init__.py`. | **VERIFIED** (`test_synthetic_chart_generation`, `test_trace_generation_and_reproducibility`) |
-| **P1** | **L1–L5 difficulty flattening** | Static question templates reused across all 5 difficulty levels | Rebuilt `DefectQuestionFactory` to differentiate cognitive demands: L1 (Basic perception), L2 (Relational/half-plane), L3 (Comparative extremum), L4 (Class-conditioned/compound), L5 (Multi-attribute/boundary). | **VERIFIED** (`test_difficulty_differentiation_l1_to_l5`) |
-| **P1** | **Blur & resolution settings ignored** | Hardcoded `512x512` in orchestrator; blur parameter was never passed to `generate_scene` | Passed `resolution` into `DefectGenerator(width=res[0], height=res[1])` and implemented procedural Gaussian and motion blur in `DefectGenerator.generate_scene()`. | **VERIFIED** (`test_defect_generator_resolution_and_blur`) |
-| **P1** | **Simulated adapter stub** | `IndustrialDefectAdapter` returned empty `np.zeros` mask and `status: "simulated"` | Implemented genuine CutPaste, CutPaste Scar, and Texture Perturbation anomaly synthesis with verified binary masks and pixel modification. | **VERIFIED** (`test_industrial_defect_adapter_cutpaste`) |
-| **P1** | **Legacy naming & UI text artifacts** | Residual mentions of legacy external names in headers, footers, and docs | Rebranded all references to native platform identifiers: AutoDefect-CV, IndustrialDefectLib, and MMAD. Cleaned all UI components, footers, and cards. | **VERIFIED** (Codebase audit & Next.js production build) |
+Scores use the requested weights: correctness 30, acceptance 25, quality 15, compatibility 10, reproducibility 10, performance 10. They are supervisor judgments supported by executed evidence, not accuracy estimates or guarantees. Minimum approval score is 90 and mandatory conditions override the score.
 
----
+| Task | Owner | Final score | Decision and evidence |
+|---|---|---:|---|
+| G1: substrates and semantic defects | Agent 1 | 96 | Approved; 65 focused cases plus independent 100-scene check |
+| Q1: questions and independent validation | Agent 2 | 96 | Approved after caption/boundary correction; 78 fixture cases |
+| Q2: real scene integration | Agent 2 | 97 | Approved; question/validation suite grew to 102 cases |
+| A1: native adapter units | Agent 3 | 96 | Approved; 33 cases |
+| A2: adapter/generator integration | Agent 3 | 97 | Approved; adapter suite grew to 66 cases |
+| A3: adapter/question/validator integration | Agent 3 | 97 | Approved; adapter suite grew to 91 cases |
+| A4: pinned TRACE compatibility | Agent 3, extended ownership authorized | 97 | Approved; 14 TRACE cases, including 10 new min/max truth/replay/geometry cases |
+| I1: persistence, API, export, frontend controls and regression | Supervisor | 96 | Approved; final 359-pass regression and generated evidence |
 
-## 3. Security Verification
+G1 was initially rejected at 87 because a tiny-canvas crack did not exceed the minimum mask area. Its geometry was corrected without weakening the assertion. Q1 was initially rejected at 86 despite passing fixtures: captions and region borders could overwrite defects, and boundary ambiguity was insufficiently checked. Protected defect pixels, safe caption placement and boundary rejection were added, then independently retested. Dependent integration waited for these corrections. The complete commands, ownership and decisions are in `docs/member2_agent_progress.md`.
 
-### 3.1 Reviewer Credential Isolation
-- Removed hardcoded default reviewer keys from `services/api/config.py`, `apps/web/app/page.tsx`, and `apps/web/components/Navbar.tsx`.
-- Reviewer-only endpoints (`/api/v1/runs/{run_id}/review/{task_id}/mask`) strictly require the `X-Reviewer-Key` HTTP header.
-- Evaluation against blacklisted keys (`REVIEWER_DEV_KEY_2026`, `vtf-reviewer-secret-key-2026`, `admin`, `password`, `secret`, `12345678`) yields immediate `403 Forbidden` rejection.
-- Verification test: `tests/test_security_negative.py::test_blacklisted_dev_key_rejected` (**PASSED**).
+Agent 1 implemented original CPU renderers for brushed steel, milled aluminum, ceramic tile and galvanized steel; five semantic defects and clean controls; lighting/noise/blur; bounded placement; exact binary/instance masks; and mask-derived geometry. Same-seed replay uses a local RNG. Invalid or impossible scenes fail explicitly.
 
-### 3.2 Answer Key & Coordinate Isolation
-- The public task schema (`TaskRecord`) does not expose `evidence_refs`, `oracle_inputs`, or internal instance segmentations.
-- The `to_public_safe()` serialization method forcefully empties `evidence_refs = []`.
-- Public dataset downloads (`.jsonl` and `.parquet`) are sanitized through `to_public_safe()` so external evaluators cannot leak ground-truth answers or instance masks.
-- Verification test: `tests/test_security_negative.py::test_evidence_refs_leakage_prevented_in_public_export` (**PASSED**).
+Agent 2 implemented identification, counting, spatial, comparison and region questions with distinct L1–L5 operations. Private query inputs drive the oracle. Validation independently recomputes mask geometry and answers, checks contrast and connected components, and rejects malformed, tampered, low-visibility, tied and near-boundary tasks. Captions/connectors/region lines protect specimen pixels.
 
-### 3.3 Resource Exhaustion Protection
-- Request resolution is validated with bounds: minimum `64x64`, maximum `2048x2048`, and total pixel area <= 4,194,304 (4 megapixels).
-- Negative resolutions (`-512x512`) and astronomical bounds (`20000x20000`) are rejected at the schema level with HTTP 422.
-- Defect instance counts per scene are strictly bounded between 1 and 10.
-- Verification test: `tests/test_security_negative.py::test_resource_exhaustion_dimensions_rejected` (**PASSED**).
+Agent 3 implemented a canonical AutoDefect-compatible wrapper and original CPU CutPaste, oriented-scar and texture-perturbation synthesis. These methods return generic anomalies, never unverified semantic classes. No Torch dependency or imported upstream implementation is required. The TRACE fix derives unique extrema and annotation points from a supported deterministic bar scene and replaces prompt, answer and annotation consistently.
 
----
+The supervisor integrated lazy legacy imports, checked RGB PNG persistence and encoded-file hashes, saved source/substrate replay artifacts, prevented impossible comparison requests, rotated category/difficulty combinations, filtered public exports to accepted tasks and aligned validation/images, redacted private run metadata, and connected supported frontend material/lighting/stain controls. Public schemas and canonical scene signatures are preserved; render-control values now reject unsupported options explicitly.
 
-## 4. Defect Generation Reliability
+## Measured benchmark and generated demonstration
 
-### 4.1 Non-Overlapping Instance Placement
-In earlier revisions, when generating multiple defects (e.g. 2 scratches or a scratch and pitting), centers could be placed too close together, leading to overlapping masks or connected components merging into one.
+Run the original in-project verification script:
 
-**Remediation:**
-- In `packages/benchmark/defects/generation.py`, placement logic evaluates the prospective mask against existing defect masks.
-- Applies `cv2.dilate` with a separation kernel:
-  - **75x75 kernel** for pitting/porosity (accommodates independent validator's 65x65 morphological closing).
-  - **45x45 kernel** for scratches, cracks, dents, and stains.
-- If `np.logical_and(candidate_mask, dilated_occupied).any()`, the position is rejected and re-sampled (up to 50 attempts).
-- Post-render geometry recalculates exact tight bounding box `[x_min, y_min, w, h]`, area `np.count_nonzero(inst_mask)`, and centroid coordinates.
-
-### 4.2 Multi-Defect Empirical Verification
-A rigorous 100-scene multi-defect stress test was executed across all 5 defect classes with 20 distinct seeds each (2 defects per image):
-```
-Testing scratch: 20/20 passed
-Testing crack: 20/20 passed
-Testing dent: 20/20 passed
-Testing pitting: 20/20 passed
-Testing stain: 20/20 passed
-Total: 100/100 passed (100.0% pass rate)
-```
-- **Overlap rate:** 0% (0 overlapping masks detected).
-- **Connected-component count match:** 100% (every scene produced exactly 2 isolated components matching ground truth).
-- **Bounding box tight accuracy:** 100% (< 1 pixel deviation).
-
----
-
-## 5. Scientific Benchmark Validation
-
-### 5.1 Independent Ground-Truth Oracle
-`IndependentDefectValidator` validates every generated scene using an independent computer vision pipeline:
-1. Performs Otsu thresholding and morphological operations independent of the generator.
-2. Runs OpenCV 8-connectivity connected-component analysis (`cv2.connectedComponentsWithStats`).
-3. Computes contrast delta against clean substrate background (enforces $>12.0$ minimum contrast delta).
-4. Verifies tight bounding box and mask area bounds.
-
-### 5.2 Strict Metamorphic Invariance Checks
-Negative metamorphic tests guarantee the validator never produces false passes:
-- **Tampered Answer Rejection:** Altering the reference answer for comparison or counting is detected and rejected with `answer_mismatch`.
-- **Corrupted Bounding Box Rejection:** Expanding or shifting a bbox by >1px causes validation failure.
-- **Corrupted Area Rejection:** Falsifying defect area by >2px causes validation failure.
-- **Unanswerable Comparison Rejection:** Single-defect comparison requests fail closed with `comparison_precondition`.
-- **Tie Margin Enforcement:** Comparison tasks with <5% area difference fail closed with `ambiguous_tie`.
-
----
-
-## 6. External Integration Matrix
-
-VisiProof AI transparently documents all third-party code reuse versus conceptual methodology:
-
-| Component | Upstream Source | Pinned Commit | Status | Code Reuse vs Methodology Description |
-| :--- | :--- | :--- | :--- | :--- |
-| **AutoDefect-CV** | [IshankMittal/AutoDefect-CV](https://github.com/IshankMittal/AutoDefect-CV) | `98c5d6d` | **ADAPTED** | **Code Adapted:** Multi-point crack random walk and directional stroke geometry adapted and hardened with non-overlap spatial dilation and exact post-render geometry recomputation. |
-| **IndustrialDefectLib** | [m-c-frank/IndustrialDefectLib](https://github.com/m-c-frank/IndustrialDefectLib) | `f2111a5` | **ADAPTED** | **Code Adapted:** Procedural brushed metal striations, CNC milling patterns, and CutPaste anomaly synthesis adapted in `synthetic_data_adapter.py`. |
-| **MMAD** | [M-M-A-D/MMAD](https://github.com/M-M-A-D/MMAD) | `49db95b` | **METHODOLOGY ONLY** | **Methodology Adopted:** MMAD's cognitive reasoning taxonomy (L1 identification, L2 counting, L3 spatial, L4 comparison, L5 region) implemented natively without executing upstream code. |
-
----
-
-## 7. Automated Test Suite Execution Evidence
-
-The full test suite was executed in the project virtual environment (`.venv\Scripts\python.exe -m pytest tests/ -v`):
-
-```text
-============================= test session starts =============================
-platform win32 -- Python 3.11.9, pytest-9.2.0, pluggy-1.7.0 -- D:\Projects\PROBE\.venv\Scripts\python.exe
-cachedir: .pytest_cache
-rootdir: D:\Projects\PROBE
-plugins: anyio-4.16.0
-collected 78 items
-
-tests/test_api_endpoints.py::test_health_endpoint PASSED                 [  1%]
-tests/test_api_endpoints.py::test_families_endpoint PASSED               [  2%]
-tests/test_api_endpoints.py::test_create_and_browse_run PASSED           [  3%]
-tests/test_api_endpoints.py::test_combined_family_respects_task_types PASSED [  5%]
-tests/test_defect_benchmark.py::test_surface_texture_generation PASSED   [  6%]
-tests/test_defect_benchmark.py::test_defect_classes_generation PASSED    [  7%]
-tests/test_defect_benchmark.py::test_dent_3d_physics_rendering PASSED    [  8%]
-tests/test_defect_benchmark.py::test_seed_reproducibility PASSED         [ 10%]
-tests/test_defect_benchmark.py::test_five_question_categories PASSED     [ 11%]
-tests/test_defect_benchmark.py::test_independent_validation_positive PASSED [ 12%]
-tests/test_defect_benchmark.py::test_independent_validation_negative_tampered_answer PASSED [ 14%]
-tests/test_defect_benchmark.py::test_independent_validation_negative_corrupted_mask PASSED [ 15%]
-tests/test_defect_benchmark.py::test_public_safe_sanitization PASSED     [ 16%]
-tests/test_defect_benchmark.py::test_orchestrator_manufacturing_defects_run PASSED [ 17%]
-tests/test_defect_benchmark.py::test_reviewer_mask_endpoint_security PASSED [ 19%]
-tests/test_defect_benchmark.py::test_independent_validation_negative_tampered_comparison_answer PASSED [ 20%]
-tests/test_defect_benchmark.py::test_independent_validation_negative_tampered_bbox PASSED [ 21%]
-tests/test_defect_benchmark.py::test_independent_validation_negative_corrupted_area PASSED [ 23%]
-tests/test_defect_benchmark.py::test_independent_validation_negative_single_defect_comparison PASSED [ 24%]
-tests/test_defect_benchmark.py::test_independent_validation_negative_tie_comparison PASSED [ 25%]
-tests/test_defect_benchmark.py::test_difficulty_differentiation_l1_to_l5 PASSED [ 26%]
-tests/test_defect_benchmark.py::test_defect_generator_resolution_and_blur PASSED [ 28%]
-tests/test_defect_benchmark.py::test_industrial_defect_adapter_cutpaste PASSED [ 29%]
-tests/test_evaluator.py::test_answer_parsing PASSED                      [ 30%]
-tests/test_evaluator.py::test_score_prediction_exact_and_normalized PASSED [ 32%]
-tests/test_evaluator.py::test_scoring_regression_safe_vs_not_safe PASSED [ 33%]
-tests/test_evaluator.py::test_scoring_regression_yes_vs_no PASSED        [ 34%]
-tests/test_evaluator.py::test_scoring_regression_10_vs_100 PASSED        [ 35%]
-tests/test_evaluator.py::test_scoring_regression_disjunctive_and_multi_answers PASSED [ 37%]
-tests/test_evaluator.py::test_scoring_regression_125_vs_12_5 PASSED      [ 38%]
-tests/test_evaluator.py::test_scoring_regression_upper_vs_lower_half PASSED [ 39%]
-tests/test_evaluator.py::test_score_prediction_numeric_tolerance PASSED  [ 41%]
-tests/test_evaluator.py::test_scoring_regression_missing_compound_components PASSED [ 42%]
-tests/test_evaluator.py::test_scoring_regression_negation_in_explanation PASSED [ 43%]
-tests/test_evaluator.py::test_api_failure_not_scored_as_wrong PASSED     [ 44%]
-tests/test_evaluator.py::test_missing_data_accuracy_handling PASSED      [ 46%]
-tests/test_grip_adapter.py::test_grip_five_level_generation PASSED       [ 47%]
-tests/test_grip_adapter.py::test_grip_seed_reproducibility PASSED        [ 48%]
-tests/test_grip_validator.py::test_validator_accepts_valid_scene PASSED  [ 50%]
-tests/test_grip_validator.py::test_validator_rejects_incorrect_ground_truth PASSED [ 51%]
-tests/test_grip_validator.py::test_validator_rejects_wrong_needle_position PASSED [ 52%]
-tests/test_grip_validator.py::test_validator_rejects_blank_or_missing_needle_render PASSED [ 53%]
-tests/test_grip_validator.py::test_validator_rejects_corrupted_scale_values PASSED [ 55%]
-tests/test_grip_validator.py::test_validator_rejects_missing_image PASSED [ 56%]
-tests/test_schemas.py::test_generation_spec_valid PASSED                 [ 57%]
-tests/test_schemas.py::test_generation_spec_invalid_difficulty PASSED    [ 58%]
-tests/test_schemas.py::test_generation_spec_count_limit PASSED           [ 60%]
-tests/test_schemas.py::test_task_record_schema PASSED                    [ 61%]
-tests/test_schemas.py::test_answer_key_record_schema PASSED              [ 62%]
-tests/test_schemas.py::test_validation_report_schema PASSED              [ 64%]
-tests/test_schemas.py::test_validation_report_public_sanitization PASSED [ 65%]
-tests/test_security_negative.py::test_path_traversal_in_image_stream_blocked PASSED [ 66%]
-tests/test_security_negative.py::test_oversized_generation_count_rejected PASSED [ 67%]
-tests/test_security_negative.py::test_unsupported_family_rejected PASSED [ 69%]
-tests/test_security_negative.py::test_unsupported_task_type_rejected PASSED [ 70%]
-tests/test_security_negative.py::test_unauthenticated_reviewer_endpoint_rejected PASSED [ 71%]
-tests/test_security_negative.py::test_unauthorized_answer_key_export_rejected PASSED [ 73%]
-tests/test_security_negative.py::test_arbitrary_code_execution_unreachable PASSED [ 74%]
-tests/test_security_negative.py::test_production_startup_fails_without_strong_key PASSED [ 75%]
-tests/test_security_negative.py::test_query_parameter_reviewer_credentials_rejected PASSED [ 76%]
-tests/test_security_negative.py::test_server_funded_evaluation_unauthorized_rejected PASSED [ 78%]
-tests/test_security_negative.py::test_no_hardcoded_reviewer_key_in_frontend_source PASSED [ 79%]
-tests/test_security_negative.py::test_public_export_sanitization_jsonl_and_parquet PASSED [ 80%]
-tests/test_security_negative.py::test_blacklisted_dev_key_rejected PASSED [ 82%]
-tests/test_security_negative.py::test_resource_exhaustion_dimensions_rejected PASSED [ 83%]
-tests/test_security_negative.py::test_evidence_refs_leakage_prevented_in_public_export PASSED [ 84%]
-tests/test_storage_export.py::test_batch_storage_and_export PASSED       [ 85%]
-tests/test_storage_export.py::test_parquet_export_functionality PASSED   [ 87%]
-tests/test_storage_export.py::test_zip_slip_rejection PASSED             [ 88%]
-tests/test_storage_export.py::test_parquet_export_no_silent_fallback_on_missing_files PASSED [ 89%]
-tests/test_synthetic_adapter.py::test_synthetic_chart_generation PASSED  [ 91%]
-tests/test_synthetic_adapter.py::test_synthetic_chart_task_types PASSED  [ 92%]
-tests/test_synthetic_adapter.py::test_synthetic_chart_reproducibility PASSED [ 93%]
-tests/test_synthetic_adapter.py::test_synthetic_chart_incompatible_difficulty_rejected PASSED [ 94%]
-tests/test_trace_adapter.py::test_trace_generation_and_reproducibility PASSED [ 96%]
-tests/test_trace_adapter.py::test_trace_task_types_and_difficulties PASSED [ 97%]
-tests/test_trace_adapter.py::test_trace_difficulty_level_5_constraints PASSED [ 98%]
-tests/test_trace_adapter.py::test_trace_validation_checks PASSED         [100%]
-
-================== 78 passed, 1 warning in 131.78s (0:02:11) ==================
+```powershell
+.venv\Scripts\python.exe scripts/verify_member2.py --output-dir data/runs/member2_verification
 ```
 
----
+The delivered evidence was generated with output directory `outputs/member2` beside this repository. `benchmark_summary.json` contains the measured results:
 
-## 8. Frontend Verification & Claymorphic UI
+| Workload | Measured result |
+|---|---|
+| 100 scenes: 4 materials × 5 classes × 5 seeds, 256×256, 2 instances | All scene checks passed; generation + independent validation mean 43.56ms, p95 70.43ms |
+| Python-traced peak for that scene workload | 5.73 MiB; excludes native allocations and is not process RSS |
+| 100 questions: 4 real 512×512 scenes × all 25 category/level combinations | 99 accepted, 1 rejected; 6.8765s. Rejection checks included visibility and non-unique extrema |
+| Persisted demonstration | 5 source scenes, 25 tasks covering all 25 category/level pairs, 22 accepted and 3 rejected |
+| Demonstration generation/export/mock-evaluation wall time | 9.7599s |
+| Offline evaluation | 22 successful simulated requests, 0 request failures; no live-model accuracy claim |
 
-### 8.1 Production Build Verification
-The Next.js 15.5.29 web application was built and validated with zero type errors and zero bundle regressions:
-```text
-> visual-task-factory-web@1.0.0 build
-> node --max-old-space-size=4096 ./node_modules/next/dist/bin/next build
+An earlier independent generation-only benchmark measured mean 23.55ms and p95 40.87ms across 100 scenes. A one-dent 2048×2048 scene took 995.67ms. These are distinct workloads, not contradictory timing estimates; all timings are local observations, not service latency guarantees.
 
-   ▲ Next.js 15.5.29
+Delivered artifacts:
 
-   Creating an optimized production build ...
- ✓ Compiled successfully in 3.7min
-   Linting and checking validity of types ...
-   Collecting page data ...
- ✓ Generating static pages (4/4)
-   Finalizing page optimization ...
-   Collecting build traces ...
+- `public_dataset_jsonl.zip` and `public_dataset_parquet.zip`: 22 accepted tasks with their matching images and sanitized validation/manifest data; no answer key or private masks.
+- `reviewer_dataset.zip`: all 25 tasks, rejected cases, answers, full validation, source images, substrates, binary/instance masks and per-scene annotations. Treat as privileged reviewer material.
+- `class_samples/`: five class examples, clean substrates, masks, instance masks and annotations. Sample annotation hashes are explicitly raw-pixel hashes; run annotation hashes identify actual encoded files.
+- `runs/member2_demo/`, `benchmark.db`, `mock_evaluation.json`: persisted reproducible demo and explicitly simulated evaluation.
+- `regression.xml` and verification logs: execution evidence. Export contents and hashes were also checked by supervisor integration tests.
 
-Route (app)                                 Size  First Load JS
-┌ ○ /                                    26.7 kB         129 kB
-└ ○ /_not-found                            993 B         104 kB
-+ First Load JS shared by all             103 kB
-  ├ chunks/255-73938ce8a8eac1ad.js       46.6 kB
-  ├ chunks/4bd1b696-c023c6e3521b1417.js  54.2 kB
-  └ other shared chunks (total)          1.96 kB
+The supervisor visually inspected the five generated class samples and saved question/source samples. This limited inspection supports the controlled procedural demonstration; it is not a randomized industrial validation study.
 
-○  (Static)  prerendered as static content
-```
+## Changed files
 
-### 8.2 Claymorphism & UI Ergonomics
-- **Volumetric Claymorphism:** 4-way volumetric box shadows (`.clay-card`, `.clay-card-tile`, `.clay-image-well`, `.clay-pill`, `.clay-primary`) providing soft tactile depth.
-- **Fixed Sidebar & Illustration:** Dedicated sidebar housing navigation with the mountain silhouette illustration cleanly anchored at the bottom.
-- **Scroll Containment:** Viewport height strictly bounded (`h-screen overflow-hidden`) with scrollbars localized exclusively to the main task content area (`overflow-y-auto`). Zero horizontal scroll leakage.
-- **Reviewer Drawer:** Slide-over modal allowing authorized reviewers to input their key, inspect tight bounding boxes, toggle segmentation mask overlays, and review component metrics.
+Implementation:
 
----
+- `packages/benchmark/defects/{surfaces,generation,questions,validation}.py`
+- `packages/benchmark/adapters/{autodefect_adapter,industrialdefect_adapter,trace_adapter}.py`
+- `packages/benchmark/{orchestrator,exporter,schemas}.py`
+- `services/api/routers/runs.py`
+- `apps/web/components/GeneratorView.tsx`
 
-## 9. Real Model Evaluation Statement
+Verification and dependencies:
 
-VisiProof AI implements a modular multimodal model evaluation harness (`packages/benchmark/evaluator.py`) designed for zero-breakage benchmark execution:
-1. **Real API Adapters:** Full support for `gpt-4o`, `claude-3-5-sonnet`, and `gemini-1-5-pro` using OpenAI, Anthropic, and Google GenAI SDKs.
-2. **Deterministic Offline Transport:** When live API keys are not supplied in the environment, the evaluator operates in offline deterministic mode with verified synthetic model predictions to prevent unexpected billing charges during testing and demonstrations.
-3. **Strict Type-Aware Scoring:** Predictions are normalized and scored using strict rule-based parsers that reject disjunctions ("either scratch or crack"), negations ("there is no crack"), and partial numbers ("125" vs "12.5").
+- New `tests/test_member2_{generation,validation,adapters,integration}.py`
+- Updated `tests/test_defect_benchmark.py` and `tests/test_trace_adapter.py`; original assertions retained. The two old pending-module cases inject renderer unavailability to continue testing the 503 contract.
+- New `scripts/verify_member2.py`, `requirements.lock.txt`; updated `requirements.txt` adds missing TRACE requirements `tqdm` and `zstandard`.
 
----
+Documentation:
 
-## 10. Final Readiness Verdict
+- `README.md`, `FINAL_VERIFICATION_REPORT.md`, `docs/FINAL_VERIFICATION_REPORT.md`, `docs/member2_agent_progress.md`, `docs/TESTING.md`, `docs/SETUP.md`, `docs/THIRD_PARTY.md`, `docs/team/{MEMBER_2_CV_TASKS,TEAM_OWNERSHIP}.md`.
 
-**VERDICT: READY FOR HACKATHON DEMO**
+## Environment, provenance and practical limits
 
-All core requirements, security remediations, defect placement physics, independent ground-truth validation checks, upstream attribution standards, and frontend UI design targets are **100% complete, fully verified, and passing**.
+Tested on Windows with Python 3.12.6, Node 24.8.0 and npm 11.6.0. Python dependency versions are locked; frontend uses the unchanged package lock. Windows sandbox restrictions prevented asyncio's internal socket pair, so API/async tests ran with local socket access after a diagnostic stack trace established the cause. No application bypass or relaxed assertion was introduced.
+
+TRACE `5657d0dd154f385ddc4053a89fc89b103af1a097` (Apache-2.0) and GRIP `0681023279aec945228b44077ce20332d38fdded` (MIT) were restored as source-only sparse checkouts. Their license files were inspected and source trees remain unchanged. No research image corpora, LFS datasets or weights were downloaded. Other historical research gitlinks were not needed. Manufacturing synthesis is original in-project code; this is not an official MMAD evaluation. The repository has no root license file establishing a core distribution grant.
+
+The renderers produce controlled procedural examples rather than validated photorealistic industrial data. Geometric and answer checks are independent of stored geometry/answers, but semantic class identity still relies on renderer provenance and limited visual inspection; a mask alone cannot prove that a defect looks like its declared class. Same-seed pixel reproducibility is tested within this dependency environment, not guaranteed across all library versions/platforms. Dense placement on small canvases can fail explicitly; low-contrast and ambiguous questions are rejected rather than silently repaired or exported.
+
+Browser behavior, deployment, sustained-load memory behavior, and two real provider evaluations remain untested. The unchanged Next/PostCSS audit findings need a separate dependency upgrade and compatibility check before deployment.
+
+**Final overall Member 2 quality judgment: 96/100, APPROVED for the implemented scope with these disclosed limits. No commits or pushes.**
+
+## Post-integration MVP verification — 2026-11-24
+
+The Talukdar working tree now fixes all seven integration findings and passes independent supervisor verification: **502 backend tests**, **20 original CV acceptance-file tests**, **26 focused integration tests**, **79 frontend behavior tests**, clean production build, pip consistency and zero npm audit vulnerabilities. No original CV implementation/acceptance assertions changed.
+
+The production browser generated50tasks (46accepted/4rejected), reviewed a retained rejection, persisted46SIMULATEDpredictions across refresh/API restart, downloaded and verified both public formats, denied unauthorized private inspection and passed measured desktop/mobile checks. A21.35MBexport transfer improved45.198s→2.728s after correcting binary-line streaming. All70original rows/oldvalues across6tables remain intact.
+
+See [the current MVP report](docs/mvp_verification_report.md), [audit and scored gates](docs/post_integration_audit.md), [improvement plan](docs/mvp_improvement_plan.md) and [exact live-evaluation plan](docs/live_evaluation_plan.md). DirectOpenAI and OpenRouter integration contracts pass; actual live20×2evaluation is **BLOCKED** pending credentials and explicit owner approval. This is localMVP approval, not production certification. No commit,push orpaidprovidercall was made.
