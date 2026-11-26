@@ -83,38 +83,49 @@ export default function Sidebar({
 
       {/* Mobile Floating Drawer */}
       <aside
-        className={`fixed top-4 bottom-4 left-4 z-50 w-64 bg-[#16161A] text-white rounded-[28px] p-5 flex flex-col justify-between shadow-2xl transition-transform duration-300 lg:hidden ${
+        className={`fixed top-4 bottom-4 left-4 z-50 w-64 bg-[#16161A] text-white rounded-[34px] p-5 flex flex-col justify-between shadow-2xl transition-transform duration-300 lg:hidden ${
           mobileOpen ? "translate-x-0" : "-translate-x-[120%]"
         }`}
       >
         <div>
-          <div className="flex items-center justify-between pb-5 border-b border-white/10">
-            <div className="flex items-center gap-3">
-              <div className="w-10 h-10 rounded-2xl bg-white/10 border border-white/15 flex items-center justify-center text-white">
-                <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.5" className="w-5 h-5 text-white">
-                  <circle cx="12" cy="12" r="7" stroke="#7C69EF" />
-                  <line x1="12" y1="2" x2="12" y2="6" stroke="currentColor" />
-                  <line x1="12" y1="18" x2="12" y2="22" stroke="currentColor" />
-                  <line x1="2" y1="12" x2="6" y2="12" stroke="currentColor" />
-                  <line x1="18" y1="12" x2="22" y2="12" stroke="currentColor" />
-                  <circle cx="12" cy="12" r="2" fill="#7C69EF" />
-                </svg>
-              </div>
-              <div>
-                <div className="font-bold text-sm tracking-tight text-white flex items-center gap-1.5">
-                  <span>VISIPROOF</span>
-                  <span className="px-1.5 py-0.2 rounded bg-[#7C69EF] text-white text-[9px] font-mono font-bold">AI</span>
-                </div>
-                <div className="text-[9px] text-zinc-400 font-mono tracking-wider">METROLOGY SUITE</div>
-              </div>
-            </div>
+          <div className="relative flex flex-col items-center text-center pb-5 border-b border-white/10">
             <button
               onClick={onCloseMobile}
-              className="p-2 rounded-xl text-zinc-400 hover:text-white hover:bg-white/10"
+              className="absolute top-0 right-0 p-2 rounded-xl text-zinc-400 hover:text-white hover:bg-white/10"
               aria-label="Close menu"
             >
               <X className="w-4 h-4" />
             </button>
+            <button
+              type="button"
+              onClick={() => {
+                onViewChange("dashboard");
+                onCloseMobile();
+              }}
+              className="w-16 h-16 rounded-[22px] bg-[#16161A] border border-white/15 shadow-[0_8px_24px_rgba(124,105,239,0.28)] flex items-center justify-center overflow-hidden hover:scale-105 active:scale-95 transition-transform cursor-pointer"
+              title="VisiProof AI Dashboard"
+              aria-label="Go to Dashboard"
+            >
+              <img
+                src="/visiproof-logo.png"
+                alt="VisiProof AI"
+                className="w-full h-full object-cover"
+              />
+            </button>
+            <div className="mt-3">
+              <div className="font-display font-black text-[17px] tracking-wide text-white leading-none flex items-center justify-center gap-1.5">
+                <span>VISIPROOF</span>
+                <span className="px-1.5 py-0.5 rounded-md bg-[#7C69EF] text-white text-[10px] font-mono font-black tracking-widest shadow-sm">
+                  AI
+                </span>
+              </div>
+              <div className="text-[9px] font-mono font-extrabold tracking-[0.2em] text-[#9182FF] uppercase mt-1.5">
+                OPTICAL METROLOGY
+              </div>
+              <div className="text-[8px] font-mono font-semibold tracking-wider text-zinc-400 uppercase mt-0.5">
+                BENCHMARK SUITE
+              </div>
+            </div>
           </div>
 
           <nav className="mt-5 space-y-1.5">
@@ -163,14 +174,14 @@ export default function Sidebar({
         </div>
       </aside>
 
-      {/* Desktop Detached Floating Dark Pill Rail with Smooth Edges & Sliding Expand / Collapse */}
+      {/* Desktop Detached Floating Dark Pill Rail with Smooth Rounded Edges & Sliding Expand / Collapse */}
       <aside
         className={`hidden lg:flex select-none relative z-40 shrink-0 flex-col justify-between py-5
-          bg-[#16161A] dark:bg-[#13131B] text-white rounded-[26px]
+          bg-[#16161A] dark:bg-[#13131B] text-white rounded-[34px]
           border border-white/10 dark:border-white/[0.12]
           shadow-[0_12px_32px_rgba(22,22,26,0.14)] dark:shadow-[0_16px_40px_rgba(0,0,0,0.5)]
           transition-[width] duration-300 ease-[cubic-bezier(0.22,1,0.36,1)] overflow-visible
-          ${expanded ? "w-[236px] px-3.5" : "w-[72px] items-center px-0"}`}
+          ${expanded ? "w-[236px] px-3.5" : "w-[74px] items-center px-0"}`}
         aria-label="Floating Navigation Rail"
       >
         {/* Sleek Floating Expand/Collapse Rail Toggle Button Anchored on the Right Edge */}
@@ -183,7 +194,7 @@ export default function Sidebar({
             shadow-[0_4px_12px_rgba(0,0,0,0.3)]
             flex items-center justify-center hover:scale-110 active:scale-95
             transition-all duration-200 cursor-pointer group"
-          title={expanded ? "Collapse sidebar rail (w-72px)" : "Expand sidebar rail (w-236px)"}
+          title={expanded ? "Collapse sidebar rail" : "Expand sidebar rail"}
           aria-label={expanded ? "Collapse sidebar rail" : "Expand sidebar rail"}
         >
           <ChevronLeft
@@ -193,40 +204,46 @@ export default function Sidebar({
           />
         </button>
 
-        {/* Top: Geometric VisiProof Lens/Prism Logo & Bold Branding */}
-        <div className={`flex items-center gap-3 shrink-0 ${expanded ? "px-2 pb-2" : "justify-center"}`}>
+        {/* Top: Large Bold Geometric VisiProof Lens Logo + Full-Width Bold Branding Underneath */}
+        <div
+          className={`flex flex-col items-center text-center shrink-0 w-full transition-all duration-300 ${
+            expanded ? "px-1 pt-7 pb-4 border-b border-white/10" : "justify-center pt-1"
+          }`}
+        >
           <button
+            type="button"
             onClick={() => onViewChange("dashboard")}
-            className="w-10 h-10 rounded-2xl bg-white/10 hover:bg-white/15 border border-white/10 flex items-center justify-center text-white transition-transform hover:scale-105 active:scale-95 shrink-0"
+            className={`bg-[#16161A] border border-white/15 flex items-center justify-center overflow-hidden transition-all duration-300 ease-[cubic-bezier(0.22,1,0.36,1)] hover:scale-105 active:scale-95 shrink-0 cursor-pointer ${
+              expanded
+                ? "w-[76px] h-[76px] rounded-[24px] shadow-[0_10px_28px_rgba(124,105,239,0.35)]"
+                : "w-11 h-11 rounded-[16px] shadow-[0_4px_14px_rgba(124,105,239,0.2)]"
+            }`}
             title="VisiProof AI Dashboard"
             aria-label="Go to Dashboard"
           >
-            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.5" className="w-5 h-5 text-white">
-              <circle cx="12" cy="12" r="7" stroke="#7C69EF" strokeWidth="2.5" />
-              <line x1="12" y1="2" x2="12" y2="6" stroke="#FFFFFF" />
-              <line x1="12" y1="18" x2="12" y2="22" stroke="#FFFFFF" />
-              <line x1="2" y1="12" x2="6" y2="12" stroke="#FFFFFF" />
-              <line x1="18" y1="12" x2="22" y2="12" stroke="#FFFFFF" />
-              <circle cx="12" cy="12" r="2.5" fill="#7C69EF" />
-            </svg>
+            <img
+              src="/visiproof-logo.png"
+              alt="VisiProof AI"
+              className="w-full h-full object-cover"
+            />
           </button>
 
-          {/* Bold, Commanding Brand Identity when Expanded */}
+          {/* Bold, Full-Width Centered Project Identity Underneath Logo when Expanded */}
           <div
-            className={`transition-all duration-300 ease-[cubic-bezier(0.22,1,0.36,1)] overflow-hidden whitespace-nowrap ${
-              expanded ? "opacity-100 max-w-[170px] translate-x-0" : "opacity-0 max-w-0 -translate-x-2 pointer-events-none"
+            className={`w-full transition-all duration-300 ease-[cubic-bezier(0.22,1,0.36,1)] overflow-hidden whitespace-nowrap ${
+              expanded ? "opacity-100 max-h-28 mt-3.5 translate-y-0" : "opacity-0 max-h-0 mt-0 -translate-y-1 pointer-events-none"
             }`}
           >
-            <div className="font-display font-black text-[17px] tracking-tight text-white leading-none flex items-center gap-1.5">
-              <span className="tracking-wide">VISIPROOF</span>
-              <span className="px-1.5 py-0.5 rounded bg-[#7C69EF] text-white text-[10px] font-mono font-black tracking-widest shadow-sm">
+            <div className="font-display font-black text-[22px] tracking-[0.04em] text-white leading-none flex items-center justify-center gap-2">
+              <span>VISIPROOF</span>
+              <span className="px-2 py-0.5 rounded-md bg-[#7C69EF] text-white text-[11px] font-mono font-black tracking-widest shadow-sm">
                 AI
               </span>
             </div>
-            <div className="text-[9px] font-mono font-extrabold tracking-[0.2em] text-[#9182FF] uppercase mt-1.5">
+            <div className="text-[10px] font-mono font-extrabold tracking-[0.24em] text-[#9182FF] uppercase mt-2">
               OPTICAL METROLOGY
             </div>
-            <div className="text-[8px] font-mono font-semibold tracking-wider text-zinc-400 uppercase mt-0.5">
+            <div className="text-[9px] font-mono font-bold tracking-[0.2em] text-zinc-400 uppercase mt-1">
               BENCHMARK SUITE
             </div>
           </div>

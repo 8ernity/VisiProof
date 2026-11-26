@@ -301,7 +301,7 @@ export default function GeneratorView({
                     onClick={() => handleFamilyChange(fam.id)}
                     className={`bento-inner p-4 cursor-pointer hover-lift space-y-2.5 transition-all ${
                       isSelected
-                        ? "border-[#7C69EF] dark:border-[#9182FF] ring-2 ring-[#7C69EF]/20"
+                        ? "border-[#7C69EF] dark:border-[#9182FF] bg-[#F5F3FF]/70 dark:bg-[#221E3A]/80 ring-2 ring-[#7C69EF]/20 dark:ring-[#9182FF]/25"
                         : "hover:border-zinc-300 dark:hover:border-zinc-700"
                     }`}
                   >
@@ -401,28 +401,30 @@ export default function GeneratorView({
               {DIFFICULTY_CONFIG.map((lvl) => {
                 const isSelected = selectedDifficulties.includes(lvl.level);
                 return (
-                  <div
+                  <button
                     key={lvl.level}
+                    type="button"
+                    aria-pressed={isSelected}
                     onClick={() => toggleDifficulty(lvl.level)}
-                    className={`bento-inner p-3 cursor-pointer hover-lift space-y-1.5 transition-all text-center ${
+                    className={`bento-inner p-3 cursor-pointer hover-lift space-y-1.5 transition-all text-center w-full ${
                       isSelected
-                        ? "bg-[#16161A] dark:bg-white text-white dark:text-[#09090D] shadow-md"
+                        ? "border-[#7C69EF] dark:border-[#9182FF] bg-[#F5F3FF] dark:bg-[#221E3A] ring-2 ring-[#7C69EF]/25 dark:ring-[#9182FF]/30 shadow-sm"
                         : "hover:border-zinc-300 dark:hover:border-zinc-700"
                     }`}
                   >
                     <div className="flex items-center justify-center gap-1.5">
                       <span className={`w-2 h-2 rounded-full ${lvl.dotColor}`} />
-                      <span className={`text-xs font-mono font-bold ${isSelected ? "text-white dark:text-[#09090D]" : "text-[#16161A] dark:text-[#F4F4F8]"}`}>
+                      <span className={`text-xs font-mono font-bold ${isSelected ? "text-[#5B47D6] dark:text-[#C4BAFF]" : "text-[#16161A] dark:text-[#F4F4F8]"}`}>
                         L{lvl.level}
                       </span>
                     </div>
-                    <div className={`text-xs font-bold ${isSelected ? "text-white dark:text-[#09090D]" : "text-zinc-800 dark:text-zinc-200"}`}>
+                    <div className={`text-xs font-bold ${isSelected ? "text-[#16161A] dark:text-[#F4F4F8]" : "text-zinc-800 dark:text-zinc-200"}`}>
                       {lvl.name}
                     </div>
-                    <p className={`text-[10px] leading-tight line-clamp-2 ${isSelected ? "text-zinc-300 dark:text-zinc-600" : "text-zinc-500 dark:text-zinc-400"}`}>
+                    <p className={`text-[10px] leading-tight line-clamp-2 ${isSelected ? "text-[#5A5478] dark:text-[#C0BCD8]" : "text-zinc-500 dark:text-zinc-400"}`}>
                       {lvl.desc}
                     </p>
-                  </div>
+                  </button>
                 );
               })}
             </div>

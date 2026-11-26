@@ -24,7 +24,7 @@ const jetbrainsMono = JetBrains_Mono({
 });
 
 export const metadata = {
-  title: "VisiProof AI — Multimodal Visual Reasoning & Metrology Studio",
+  title: "VisiProof AI",
   description: "Automated Synthetic Visual Reasoning Benchmark & Multimodal Model Evaluation Engine",
 };
 
