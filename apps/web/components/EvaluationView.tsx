@@ -24,8 +24,16 @@ import {
   RunSummary,
   EvaluationSummary,
   EvaluationRunResult,
+  StoredEvaluationRequest,
   startEvaluation,
+  resumeEvaluation,
+  fetchEvaluationRequest,
+  fetchEvaluationDetails,
   fetchRunEvaluations,
+  newEvaluationRequest,
+  persistEvaluationRequest,
+  readEvaluationJournal,
+  acknowledgeEvaluationRequest,
 } from "../lib/api";
 import { evaluationMode } from "../lib/metrics";
 
@@ -41,7 +49,7 @@ interface EvaluationViewProps {
 interface ModelOption {
   id: string;
   name: string;
-  provider: "mock" | "openrouter" | "openai";
+  provider: "mock" | "openrouter" | "openai" | "groq";
   description: string;
   badge: string;
   tagline: string;
@@ -53,7 +61,18 @@ interface PendingEvaluation {
   sampleSize: number;
 }
 
+type CheckpointAction = { kind: "resume"; evaluation: EvaluationSummary } | { kind: "uncertain"; evaluation: EvaluationSummary }
+  | { kind: "recover"; request: StoredEvaluationRequest; requestCount: number };
+
 const AVAILABLE_MODELS: ModelOption[] = [
+  {
+    id: "qwen/qwen3.8-27b",
+    name: "Qwen 3.8 27B",
+    provider: "groq",
+    description: "Vision evaluation through Groq. Free plan limits apply on a Free account; paid accounts are billed. Requires reviewer authorization and a server-configured Groq key.",
+    badge: "Groq",
+    tagline: "Live provider",
+  },
   {
     id: "mock_vision_v1",
     name: "Mock Vision Evaluator",
@@ -107,6 +126,9 @@ export default function EvaluationView({
   const [retryTarget, setRetryTarget] = useState<EvaluationSummary | null>(null);
   const [lastResult, setLastResult] = useState<EvaluationRunResult | null>(null);
   const [pendingEvaluation, setPendingEvaluation] = useState<PendingEvaluation | null>(null);
+  const [recoveryRequests, setRecoveryRequests] = useState<StoredEvaluationRequest[]>([]);
+  const [checkpointAction, setCheckpointAction] = useState<CheckpointAction | null>(null);
+  const [duplicateChargeAcknowledged, setDuplicateChargeAcknowledged] = useState(false);
   const historyVersion = useRef(0);
   const activeRun = useRef(selectedRunId);
   const requestInFlight = useRef(false);
@@ -154,6 +176,8 @@ export default function EvaluationView({
     setEvaluations([]);
     setRetryTarget(null);
     setPendingEvaluation(null);
+    setCheckpointAction(null);
+    setDuplicateChargeAcknowledged(false);
     setEvalError(null);
     setLastResult(null);
     setProgressMsg(isRunning ? "An evaluation for the previously selected run is still finishing…" : "");
@@ -162,20 +186,44 @@ export default function EvaluationView({
   }, [selectedRunId]);
 
   useEffect(() => {
-    if (!retryTarget && !pendingEvaluation) return;
+    if (!retryTarget && !pendingEvaluation && !checkpointAction) return;
     const dialog = retryDialogRef.current;
     dialog?.showModal();
     return () => {
       dialog?.close();
       retryTriggerRef.current?.focus();
     };
-  }, [retryTarget, pendingEvaluation]);
+  }, [retryTarget, pendingEvaluation, checkpointAction]);
+
+  useEffect(() => {
+    try { setRecoveryRequests(readEvaluationJournal()); }
+    catch { setEvalError("The recovery journal could not be read. No request is executed automatically. Restore browser session storage before starting another evaluation."); }
+  }, [selectedRunId]);
 
   const authorizationError = (provider: ModelOption["provider"]) => {
+    if (provider === "groq" && !reviewerKey) return "Groq requires reviewer authorization and a server-configured Groq key. The OpenRouter override cannot be used for Groq.";
     if (provider === "openai" && !reviewerKey) return "Direct OpenAI requires reviewer authorization and a server-configured OpenAI key. The OpenRouter override cannot be used for OpenAI.";
     if (provider === "openrouter" && !localApiKey && !reviewerKey) return "OpenRouter requires an OpenRouter API key override or reviewer authorization for server credentials.";
     return null;
   };
+
+  const providerCredentials = (provider: string) => provider === "openrouter" && localApiKey ? { api_key: localApiKey } : {};
+  const failedRetryCount = (evaluation: EvaluationSummary) => evaluation.retryable_failed ?? evaluation.failed_requests;
+  const cancelConfirmation = () => {
+    setRetryTarget(null);
+    setPendingEvaluation(null);
+    setCheckpointAction(null);
+    setDuplicateChargeAcknowledged(false);
+  };
+  const acknowledgeResult = (result: EvaluationRunResult, request: StoredEvaluationRequest) => {
+    if (!result?.evaluation_id) throw new Error("The response did not identify an evaluation. Recover the saved request using its original ID.");
+    if (activeRun.current === request.run_id) setLastResult(result);
+    acknowledgeEvaluationRequest(request.client_request_id);
+    setRecoveryRequests(readEvaluationJournal());
+  };
+  const dispatchSavedRequest = (request: StoredEvaluationRequest) => startEvaluation(request.run_id, {
+    ...request.payload, client_request_id: request.client_request_id, ...providerCredentials(request.payload.provider),
+  }, reviewerKey);
 
   // Handle Trigger Evaluation
   const handleRunEvaluation = async (e: React.FormEvent) => {
@@ -213,29 +261,20 @@ export default function EvaluationView({
     setProgressMsg(`Running ${model.name} on ${requestedCount} accepted tasks…`);
 
     try {
-      const payload: {
-        model_id: string;
-        provider: string;
-        api_key?: string;
-        sample_size?: number;
-      } = {
+      const request = newEvaluationRequest(runId, {
         model_id: model.id,
         provider: model.provider,
         sample_size: requestedCount,
-      };
-
-      if (localApiKey && model.provider === "openrouter") {
-        payload.api_key = localApiKey;
-      }
-
-      const result = await startEvaluation(runId, payload, reviewerKey);
+      });
+      setRecoveryRequests(readEvaluationJournal());
+      const result = await dispatchSavedRequest(request);
+      acknowledgeResult(result, request);
       if (activeRun.current === runId) {
-        setLastResult(result);
         await loadHistory();
         if (activeRun.current === runId && result.status === "completed") onNavigateToResults(result.evaluation_id);
       }
     } catch (err: any) {
-      if (activeRun.current === runId) setEvalError(err.message || "Evaluation protocol failed");
+      if (activeRun.current === runId) setEvalError(`${err.message || "Evaluation request failed"} Check the saved request before starting a separate new evaluation. No automatic retry was made.`);
     } finally {
       requestInFlight.current = false;
       setIsRunning(false);
@@ -243,7 +282,7 @@ export default function EvaluationView({
   };
 
   const handleRetry = async () => {
-    if (!retryTarget || retryTarget.run_id !== selectedRunId || retryTarget.run_id !== activeRun.current || isRunning || requestInFlight.current || !["mock", "openrouter", "openai"].includes(retryTarget.provider_id || "")) return;
+    if (!retryTarget || retryTarget.run_id !== selectedRunId || retryTarget.run_id !== activeRun.current || isRunning || requestInFlight.current || !["mock", "openrouter", "openai", "groq"].includes(retryTarget.provider_id || "")) return;
     const error = authorizationError(retryTarget.provider_id as ModelOption["provider"]);
     if (error) {
       setEvalError(error);
@@ -257,14 +296,15 @@ export default function EvaluationView({
     setElapsedSeconds(0);
     setEvalError(null);
     setLastResult(null);
-    setProgressMsg(`Retrying ${target.failed_requests} failed requests as a new evaluation…`);
+    setProgressMsg(`Retrying ${failedRetryCount(target)} failed requests as a new evaluation…`);
     try {
-      const result = await startEvaluation(target.run_id, {
-        model_id: target.model_id, provider: target.provider_id!, retry_failed_from: target.evaluation_id,
-        ...(target.provider_id === "openrouter" && localApiKey ? { api_key: localApiKey } : {}),
-      }, reviewerKey);
+      const request = newEvaluationRequest(target.run_id, {
+        model_id: target.model_id, provider: target.provider_id!, retry_failed_from: target.evaluation_id, expected_retry_count: failedRetryCount(target),
+      });
+      setRecoveryRequests(readEvaluationJournal());
+      const result = await dispatchSavedRequest(request);
+      acknowledgeResult(result, request);
       if (activeRun.current === target.run_id) {
-        setLastResult(result);
         await loadHistory();
       }
     } catch (err: any) {
@@ -274,6 +314,88 @@ export default function EvaluationView({
       setIsRunning(false);
     }
   };
+
+  const checkSavedRequest = async (request: StoredEvaluationRequest) => {
+    if (requestInFlight.current || isRunning || request.run_id !== activeRun.current) return;
+    requestInFlight.current = true;
+    try {
+      const evaluation = await fetchEvaluationRequest(request.client_request_id);
+      if (evaluation.run_id !== request.run_id || evaluation.client_request_id !== request.client_request_id) throw new Error("Saved request identity does not match the returned evaluation.");
+      acknowledgeResult({ evaluation_id: evaluation.evaluation_id, status: evaluation.status, summary: evaluation }, request);
+      if (activeRun.current === request.run_id) await loadHistory();
+    } catch (error: any) {
+      if (activeRun.current !== request.run_id) return;
+      if (error.status === 404) {
+        try {
+          let count = request.payload.sample_size;
+          const parentId = request.payload.retry_failed_from || request.payload.retry_uncertain_from;
+          if (parentId) {
+            const parent = await fetchEvaluationDetails(parentId);
+            if (parent.run_id !== request.run_id || parent.model_id !== request.payload.model_id || parent.provider_id !== request.payload.provider) throw new Error("The saved retry does not match its parent evaluation.");
+            const available = request.payload.retry_uncertain_from ? parent.retryable_uncertain ?? 0 : failedRetryCount(parent);
+            count = request.payload.expected_retry_count;
+            if (!count || count !== available) throw new Error("The saved retry count no longer matches its parent. Its ID and payload are retained. Check linked evaluations or explicitly confirm a new retry; no request was sent.");
+          }
+          if (!count) throw new Error("No unreserved requests are available for this saved retry. Refresh history and check its linked evaluations.");
+          if (activeRun.current === request.run_id) {
+            setRetryTarget(null); setPendingEvaluation(null); setDuplicateChargeAcknowledged(false);
+            setCheckpointAction({ kind: "recover", request, requestCount: count });
+          }
+        } catch (lookupError: any) { if (activeRun.current === request.run_id) setEvalError(lookupError.message || "The saved retry could not be verified."); }
+      } else setEvalError(`${error.message || "Request status is unavailable."} The saved ID and payload are retained; no provider request was sent by this check.`);
+    } finally { requestInFlight.current = false; }
+  };
+
+  const handleCheckpointAction = async () => {
+    const action = checkpointAction;
+    if (!action || requestInFlight.current || isRunning) return;
+    const runId = action.kind === "recover" ? action.request.run_id : action.evaluation.run_id;
+    const provider = action.kind === "recover" ? action.request.payload.provider : action.evaluation.provider_id;
+    if (runId !== selectedRunId || runId !== activeRun.current || !["mock", "openrouter", "openai", "groq"].includes(provider || "")) return;
+    const requiresAcknowledgment = action.kind === "uncertain" || (action.kind === "recover" && !!action.request.payload.retry_uncertain_from);
+    if (requiresAcknowledgment && !duplicateChargeAcknowledged) return;
+    const error = authorizationError(provider as ModelOption["provider"]);
+    if (error) { setEvalError(error); cancelConfirmation(); return; }
+    requestInFlight.current = true;
+    cancelConfirmation();
+    setIsRunning(true);
+    setElapsedSeconds(0);
+    setEvalError(null);
+    setLastResult(null);
+    setProgressMsg(action.kind === "resume" ? "Recovering saved checkpoints; only pending requests may run…" : "Submitting the confirmed saved request…");
+    try {
+      let result: EvaluationRunResult;
+      if (action.kind === "resume") {
+        result = await resumeEvaluation(action.evaluation.evaluation_id, { confirmed: true, ...providerCredentials(provider!) }, reviewerKey);
+        if (activeRun.current === runId) setLastResult(result);
+      } else {
+        const request = action.kind === "recover" ? persistEvaluationRequest(action.request) : newEvaluationRequest(runId, {
+          model_id: action.evaluation.model_id, provider: provider!, retry_uncertain_from: action.evaluation.evaluation_id,
+          expected_retry_count: action.evaluation.retryable_uncertain, confirmed: true, acknowledge_duplicate_charge: true,
+        });
+        setRecoveryRequests(readEvaluationJournal());
+        result = await dispatchSavedRequest(request);
+        acknowledgeResult(result, request);
+      }
+      if (activeRun.current === runId) await loadHistory();
+    } catch (error: any) {
+      if (activeRun.current === runId) setEvalError(`${error.message || "Recovery did not finish."} Refresh history to check persisted progress and the worker lease. No automatic retry was made.`);
+    } finally { requestInFlight.current = false; setIsRunning(false); }
+  };
+
+  const savedRequests = (recoveryRequests || []).filter(request => request.run_id === selectedRunId);
+  const actionEvaluation = checkpointAction && checkpointAction.kind !== "recover" ? checkpointAction.evaluation : null;
+  const actionRequest = checkpointAction?.kind === "recover" ? checkpointAction.request : null;
+  const consent = checkpointAction ? {
+    runId: actionEvaluation?.run_id ?? actionRequest!.run_id,
+    model: actionEvaluation?.model_id ?? actionRequest!.payload.model_id,
+    provider: actionEvaluation ? actionEvaluation.provider_id : actionRequest!.payload.provider,
+    count: checkpointAction.kind === "resume" ? actionEvaluation?.checkpoint_counts?.pending ?? 0
+      : checkpointAction.kind === "uncertain" ? actionEvaluation?.retryable_uncertain ?? 0 : checkpointAction.requestCount,
+    title: checkpointAction.kind === "resume" ? "Confirm checkpoint recovery" : checkpointAction.kind === "uncertain" ? "Confirm uncertain-request retry" : "Recover the same saved request",
+  } : retryTarget ? { runId: retryTarget.run_id, model: retryTarget.model_id, provider: retryTarget.provider_id, count: failedRetryCount(retryTarget), title: "Confirm failed-request retry" }
+    : pendingEvaluation ? { runId: pendingEvaluation.runId, model: pendingEvaluation.model.id, provider: pendingEvaluation.model.provider, count: pendingEvaluation.sampleSize, title: "Confirm live evaluation" } : null;
+  const needsDuplicateAcknowledgment = checkpointAction?.kind === "uncertain" || !!actionRequest?.payload.retry_uncertain_from;
 
   // Safe accuracy formatter
   const formatAccuracy = (acc: number | null | undefined): string => {
@@ -398,6 +520,17 @@ export default function EvaluationView({
         </div>
       </div>
 
+      {savedRequests.length > 0 && <div className="bento-card p-4 space-y-3 text-xs" role="status">
+        <h3 className="font-semibold">Saved requests awaiting acknowledgment</h3>
+        <p>A response may have been lost while the server kept working. Recover checks the saved ID first. Starting a separate new evaluation creates a new ID and may incur additional charges.</p>
+        {savedRequests.map(request => <div key={request.client_request_id} className="bento-inner p-3 space-y-2">
+          <p>{request.payload.model_id} · {request.payload.provider}</p>
+          <p className="font-mono break-all">Request: {request.client_request_id}</p>
+          <button type="button" disabled={isRunning} className="btn-pill-light disabled:opacity-50"
+            onClick={(event) => { retryTriggerRef.current = event.currentTarget; return checkSavedRequest(request); }}>Recover same request</button>
+        </div>)}
+      </div>}
+
       {/* Execution Controls Bento Card */}
       <form onSubmit={handleRunEvaluation} className="bento-card p-5 sm:p-6 space-y-4">
         <div>
@@ -444,7 +577,9 @@ export default function EvaluationView({
           </div>
         </div>
         <p className="text-[11px] text-[#6E6E7A] dark:text-[#A1A1B3]">
-          {selectedModel?.provider === "openai"
+          {selectedModel?.provider === "groq"
+            ? "Groq uses its own server key and reviewer authorization. Confirm your account is on the Free plan for free testing; paid-plan usage is billed. Your OpenRouter override is never sent to Groq."
+            : selectedModel?.provider === "openai"
             ? "Direct OpenAI uses only the server's OpenAI key and requires reviewer authorization. Your OpenRouter override is never sent to OpenAI."
             : selectedModel?.provider === "openrouter"
               ? "OpenRouter uses your session override, or its server key with reviewer authorization. Provider charges may apply."
@@ -493,7 +628,7 @@ export default function EvaluationView({
             ) : (
               <>
                 <PlayCircle className="w-3.5 h-3.5" />
-                <span>Run Benchmark Evaluation</span>
+                <span>{savedRequests.length > 0 ? "Start separate new evaluation" : "Run Benchmark Evaluation"}</span>
               </>
             )}
           </button>
@@ -510,7 +645,7 @@ export default function EvaluationView({
         <div className="flex items-center justify-between">
           <div>
             <h3 className="text-sm font-bold text-[#16161A] dark:text-zinc-100">Historical Evaluations</h3>
-            <p className="text-[11px] text-[#6E6E7A] dark:text-[#A1A1B3]">Completed evaluation runs for this benchmark</p>
+            <p className="text-[11px] text-[#6E6E7A] dark:text-[#A1A1B3]">Persisted evaluation progress. Refresh reads status without executing requests.</p>
           </div>
           <button
             onClick={loadHistory}
@@ -553,11 +688,15 @@ export default function EvaluationView({
                     </td>
                     <td className="py-3 px-3 font-mono text-zinc-600 dark:text-zinc-400">
                       {ev.successful_requests} scored / {ev.failed_requests} failed
+                      {ev.checkpoint_counts && <div className="mt-1 text-[10px]">
+                        {ev.checkpoint_counts.completed} completed · {ev.checkpoint_counts.pending} pending · {ev.checkpoint_counts.in_flight} in flight · {ev.checkpoint_counts.uncertain} uncertain
+                      </div>}
                     </td>
                     <td className="py-3 px-3">
                       <span className="px-2 py-0.5 rounded-md text-[10px] font-semibold bg-[#ECFDF5] dark:bg-emerald-950/60 text-[#065F46] dark:text-emerald-300">
                         {ev.status || "Completed"}
                       </span>
+                      {ev.execution?.lease_active && <p className="mt-1 text-[10px] max-w-52">Worker lease active{ev.execution.lease_expires_at ? ` until ${new Date(ev.execution.lease_expires_at * 1000).toLocaleString()}` : ""}. Refresh after expiry; resume is unavailable while another worker owns it.</p>}
                     </td>
                     <td className="py-3 px-3 text-right">
                       <button
@@ -567,11 +706,20 @@ export default function EvaluationView({
                         <span>Insights</span>
                         <ChevronRight className="w-3 h-3" />
                       </button>
-                      {ev.failed_requests > 0 && ["mock", "openrouter", "openai"].includes(ev.provider_id || "") && <button
-                        type="button" disabled={isRunning} className="btn-pill-light text-[11px] py-1 px-3 mt-1 disabled:opacity-50"
-                        onClick={(event) => { retryTriggerRef.current = event.currentTarget; setPendingEvaluation(null); setRetryTarget(ev); }}>
-                        Retry {ev.failed_requests} failed requests
+                      {failedRetryCount(ev) > 0 && ["mock", "openrouter", "openai", "groq"].includes(ev.provider_id || "") && <button
+                        type="button" disabled={isRunning || ev.execution?.lease_active} className="btn-pill-light text-[11px] py-1 px-3 mt-1 disabled:opacity-50"
+                        onClick={(event) => { retryTriggerRef.current = event.currentTarget; cancelConfirmation(); setRetryTarget(ev); }}>
+                        Retry {failedRetryCount(ev)} failed requests
                       </button>}
+                      {ev.resume_available && <button type="button" disabled={isRunning || ev.execution?.lease_active} className="btn-pill-light text-[11px] py-1 px-3 mt-1 disabled:opacity-50"
+                        onClick={(event) => { retryTriggerRef.current = event.currentTarget; cancelConfirmation(); setCheckpointAction({ kind: "resume", evaluation: ev }); }}>
+                        {(ev.checkpoint_counts?.pending ?? 0) > 0 ? `Resume ${ev.checkpoint_counts!.pending} pending requests` : "Recover interrupted evaluation (0 new requests)"}
+                      </button>}
+                      {(ev.retryable_uncertain ?? 0) > 0 && <button type="button" disabled={isRunning || ev.execution?.lease_active} className="btn-pill-light text-[11px] py-1 px-3 mt-1 disabled:opacity-50"
+                        onClick={(event) => { retryTriggerRef.current = event.currentTarget; cancelConfirmation(); setCheckpointAction({ kind: "uncertain", evaluation: ev }); }}>
+                        Retry {ev.retryable_uncertain} uncertain requests
+                      </button>}
+                      {!!ev.retry_children?.length && <p className="mt-1 text-[10px] break-all">Linked retries: {ev.retry_children.join(", ")}. Reserved requests cannot be retried again from this parent.</p>}
                     </td>
                   </tr>
                 ))}
@@ -580,16 +728,25 @@ export default function EvaluationView({
           </div>
         )}
       </div>
-      {(retryTarget?.run_id === selectedRunId || pendingEvaluation?.runId === selectedRunId) && <dialog ref={retryDialogRef} role="alertdialog" aria-modal="true" aria-labelledby="retry-evaluation-title"
-        aria-describedby="retry-evaluation-description" onCancel={() => { setRetryTarget(null); setPendingEvaluation(null); }}
+      {consent?.runId === selectedRunId && <dialog ref={retryDialogRef} role="alertdialog" aria-modal="true" aria-labelledby="retry-evaluation-title"
+        aria-describedby="retry-evaluation-description" onCancel={cancelConfirmation}
         className="m-auto w-[calc(100%-2rem)] max-w-md max-h-[calc(100dvh-2rem)] overflow-y-auto rounded-xl border border-zinc-200 bg-white p-5 space-y-4 text-[#16161A] shadow-xl backdrop:bg-black/50 dark:border-zinc-700 dark:bg-[#1C1C26] dark:text-[#F4F4F8]">
-          <h3 id="retry-evaluation-title" className="text-sm font-bold">{retryTarget ? "Confirm failed-request retry" : "Confirm live evaluation"}</h3>
-          <p id="retry-evaluation-description" className="text-xs">Send {retryTarget?.failed_requests ?? pendingEvaluation?.sampleSize} requests to {retryTarget?.model_id ?? pendingEvaluation?.model.id} through {retryTarget?.provider_id ?? pendingEvaluation?.model.provider}. Each request contains its original image and public question/options, without answer keys or masks.</p>
-          <p className="text-xs font-mono break-all">Run: {retryTarget?.run_id ?? pendingEvaluation?.runId}</p>
-          <p className="text-xs">This creates a new evaluation; previous results remain unchanged. {retryTarget?.provider_id === "mock" ? "This is an offline simulation." : "Provider charges may apply. Each task is attempted once; failed requests are not retried automatically."}</p>
+          <h3 id="retry-evaluation-title" className="text-sm font-bold">{consent.title}</h3>
+          <p id="retry-evaluation-description" className="text-xs">{checkpointAction?.kind === "resume" && consent.count === 0 ? "0 new requests: reconcile saved checkpoints only. Expired in-flight work may become uncertain; no requests are replayed." : `Send ${consent.count} requests to ${consent.model} through ${consent.provider}. Each request contains its original image and public question/options, without answer keys or masks.`}</p>
+          <p className="text-xs font-mono break-all">Run: {consent.runId} · Provider: {consent.provider} · Model: {consent.model}</p>
+          {actionEvaluation && <p className="text-xs font-mono break-all">Evaluation: {actionEvaluation.evaluation_id}</p>}
+          {actionRequest && <p className="text-xs font-mono break-all">Request: {actionRequest.client_request_id}</p>}
+          {checkpointAction?.kind === "resume" ? <p className="text-xs">Only pending tasks may run in this evaluation. Completed answers, including incorrect answers, are retained. Uncertain requests are never replayed by resume.</p>
+            : actionRequest ? <p className="text-xs">Reuse the exact saved ID and payload. If the server already created this evaluation, this submission only returns it and does not execute it. If the original request never arrived, this can start its saved batch.</p>
+            : <p className="text-xs">This creates a new linked evaluation; previous results remain unchanged.</p>}
+          <p className="text-xs">{consent.provider === "mock" ? "This is an offline simulation." : "Provider charges may apply. Failed requests are not retried automatically."}</p>
+          {needsDuplicateAcknowledgment && <label className="flex items-start gap-2 text-xs text-amber-900 dark:text-amber-200">
+            <input type="checkbox" checked={duplicateChargeAcknowledged} onChange={event => setDuplicateChargeAcknowledged(event.target.checked)} />
+            <span>I understand these uncertain requests may already have been processed and charged. Retrying can cause duplicate provider charges and creates a separate linked evaluation.</span>
+          </label>}
           <div className="flex gap-2 justify-end">
-            <button type="button" autoFocus className="btn-pill-light" onClick={() => { setRetryTarget(null); setPendingEvaluation(null); }}>{retryTarget ? "Cancel retry" : "Cancel evaluation"}</button>
-            <button type="button" className="btn-pill-dark" onClick={() => retryTarget ? handleRetry() : pendingEvaluation ? executeEvaluation(pendingEvaluation) : undefined}>Confirm {retryTarget?.failed_requests ?? pendingEvaluation?.sampleSize} requests</button>
+            <button type="button" autoFocus className="btn-pill-light" onClick={cancelConfirmation}>{retryTarget ? "Cancel retry" : "Cancel evaluation"}</button>
+            <button type="button" disabled={needsDuplicateAcknowledgment && !duplicateChargeAcknowledged} className="btn-pill-dark disabled:opacity-50" onClick={() => checkpointAction ? handleCheckpointAction() : retryTarget ? handleRetry() : pendingEvaluation ? executeEvaluation(pendingEvaluation) : undefined}>Confirm {consent.count} requests</button>
           </div>
       </dialog>}
     </div>

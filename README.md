@@ -4,7 +4,13 @@
 
 VisiProof AI is an end-to-end benchmark factory and evaluation platform for synthetic visual intelligence in manufacturing quality inspection and visual reasoning.
 
+Groq vision testing is integrated using `GROQ_API_KEY` and Qwen 3.8 27B. Free testing requires a Groq Free-plan account; paid plans may charge. See [the executed Groq tests and regression evidence](docs/groq_free_test_report.md).
+
+For everyday use, follow the [illustrated user manual](docs/VisiProof_AI_Illustrated_User_Manual.pdf): screenshots and numbered steps cover dataset generation, reviewer access, mock and Groq evaluations, results, downloads and interruption recovery.
+
 Current MVP verification (2026-11-24, `Talukdar`): [report](docs/mvp_verification_report.md), [seven-defect audit](docs/post_integration_audit.md), and [20-task live evaluation plan](docs/live_evaluation_plan.md). Public exports remain public during reviewer sessions; statistics come from persisted records. Mock evaluation is explicitly SIMULATED. OpenRouter and direct OpenAI are separately integrated; live execution requires credentials and project-owner approval. This is a controlled synthetic benchmark, not an industrial inspection certification.
+
+Durable evaluation recovery: [design and state transitions](docs/durable_checkpoint_design.md), [verification evidence](docs/durable_checkpoint_report.md), and [API contract](docs/API.md). Completed task results survive interruption. Pending work requires explicit resume; uncertain requests require a separate acknowledged retry because the provider may already have processed them. Keep the same client request ID after a lost response; the browser saves credential-free intent in session storage before submission. No real model evaluation is authorized by this implementation.
 
 To support parallel hackathon collaboration across our three team members, the repository is partitioned into clear ownership domains:
 - **Member 1 (Core Platform & AI Evaluation):** Preserved & Operational backend, SQLite database, run orchestration, dataset exports, and multimodal model evaluators.

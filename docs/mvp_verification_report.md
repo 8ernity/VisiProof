@@ -1,5 +1,7 @@
 # MVP verification report
 
+**Later checkpointing addendum:** The historical terminal-only crash-recovery limitation below is superseded by [durable evaluation checkpointing](durable_checkpoint_report.md). Earlier MVP scores and counts remain historical evidence; the addendum contains the current gate results and explicit recovery/billing limits.
+
 Date: **2026-11-24, Asia/Calcutta**. Branch: **Talukdar**. Starting and final HEAD: `8173277652d5242694a409421ba1663f60797a9b`. Changes remain uncommitted; no push or paid provider call was made. Repository: `C:\Users\sampa\Documents\Codex\2026-11-23\pu\VisiProof`.
 
 **Supervisor decision: APPROVED for a local MVP demonstration, 98/100.** All seven original defects and the incremental workflow improvements are FIXED AND VERIFIED. Two-provider integration passes contract tests. Actual live evaluation is BLOCKED pending credentials and project-owner authorization. This is not production certification.

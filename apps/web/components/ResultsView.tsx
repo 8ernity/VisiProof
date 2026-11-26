@@ -244,6 +244,13 @@ export default function ResultsView({
         )}
       </div>
 
+      {!!selectedEval?.checkpoint_version && selectedEval.checkpoint_counts && <div className="bento-card p-4 text-xs space-y-2" role="status">
+        <p className="font-semibold">Evaluation status: {selectedEval.status}</p>
+        <p>{selectedEval.checkpoint_counts.completed} completed · {selectedEval.checkpoint_counts.pending} pending · {selectedEval.checkpoint_counts.in_flight} in flight · {selectedEval.checkpoint_counts.uncertain} uncertain</p>
+        {!["completed", "partial"].includes(selectedEval.status) && <p>These scores cover committed responses only. This is an incomplete evaluation and is excluded from live comparisons. Pending work requires explicit recovery; uncertain requests are not replayed automatically.</p>}
+        <button type="button" className="btn-pill-light" onClick={onOpenEvaluation}>Open evaluation progress and recovery</button>
+      </div>}
+
       {/* Top 2-Column Bento Split */}
       <div className="grid grid-cols-1 md:grid-cols-12 gap-5 items-stretch">
         {/* Left: Overall Accuracy Arc Gauge (md:col-span-5) */}

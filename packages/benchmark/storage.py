@@ -7,13 +7,17 @@ and restricted answer keys.
 from __future__ import annotations
 
 import json
+import datetime
+import secrets
 import sqlite3
+import time
 from pathlib import Path
 from typing import Any, Dict, List, Optional, Tuple, Union
 
 from .schemas import (
     AnswerKeyRecord,
     EvaluationSummary,
+    EvaluationCheckpointPlan,
     ModelPrediction,
     RunManifest,
     TaskRecord,
@@ -24,6 +28,19 @@ from .schemas import (
 )
 
 DEFAULT_DB_PATH = Path("data/benchmark.db")
+EVALUATION_LEASE_TTL = 150.0
+
+
+class EvaluationConflict(ValueError):
+    """A request or task conflicts with durable execution state."""
+
+
+class EvaluationLeaseLost(EvaluationConflict):
+    """The worker no longer owns an unexpired execution lease."""
+
+
+class EvaluationBusy(EvaluationConflict):
+    """Another worker owns the unexpired execution lease."""
 
 
 class BenchmarkStorage:
@@ -48,6 +65,7 @@ class BenchmarkStorage:
         """Initialize database schema if tables do not exist."""
         with self._get_connection() as conn:
             cursor = conn.cursor()
+            cursor.execute("BEGIN IMMEDIATE")
             cursor.execute("""
             CREATE TABLE IF NOT EXISTS runs (
                 run_id TEXT PRIMARY KEY,
@@ -171,6 +189,10 @@ class BenchmarkStorage:
                 }
                 if table == "predictions":
                     additions["error_category"] = "TEXT"
+                else:
+                    additions.update({"client_request_id": "TEXT", "request_fingerprint": "TEXT",
+                        "checkpoint_version": "INTEGER NOT NULL DEFAULT 0", "lease_token": "TEXT",
+                        "lease_epoch": "INTEGER NOT NULL DEFAULT 0", "lease_expires_at": "REAL"})
                 for name, definition in additions.items():
                     if name not in columns:
                         cursor.execute(f"ALTER TABLE {table} ADD COLUMN {name} {definition}")
@@ -179,6 +201,17 @@ class BenchmarkStorage:
                     provenance_json = ? WHERE model_id = 'mock_vision_v1'
                     AND is_mock IS NULL AND provider_id = 'unknown' AND provenance_json = '{{}}'""",
                     (json.dumps({"source": "legacy_mock_id_backfill"}),))
+            cursor.execute("""CREATE UNIQUE INDEX IF NOT EXISTS evaluations_client_request_id
+                ON evaluations(client_request_id) WHERE client_request_id IS NOT NULL""")
+            cursor.execute("""CREATE TABLE IF NOT EXISTS evaluation_task_checkpoints (
+                evaluation_id TEXT NOT NULL, task_id TEXT NOT NULL, ordinal INTEGER NOT NULL,
+                state TEXT NOT NULL CHECK(state IN ('pending','in_flight','completed','uncertain')),
+                public_task_json TEXT NOT NULL, image_sha256 TEXT NOT NULL, prompt_sha256 TEXT NOT NULL,
+                scoring_sha256 TEXT NOT NULL, prediction_id INTEGER, retry_evaluation_id TEXT,
+                created_at TEXT NOT NULL, updated_at TEXT NOT NULL, claimed_at TEXT, completed_at TEXT,
+                PRIMARY KEY(evaluation_id,task_id), UNIQUE(evaluation_id,ordinal),
+                FOREIGN KEY(evaluation_id) REFERENCES evaluations(evaluation_id),
+                FOREIGN KEY(prediction_id) REFERENCES predictions(id))""")
             conn.commit()
 
     def get_run_dir(self, run_id: str) -> Path:
@@ -538,6 +571,238 @@ class BenchmarkStorage:
                 for r in rows
             }
 
+    def create_checkpointed_evaluation(
+        self, summary: EvaluationSummary, plan: List[EvaluationCheckpointPlan],
+        client_request_id: Optional[str], request_fingerprint: str,
+        retry_parent_id: Optional[str] = None, retry_kind: Optional[str] = None,
+        expected_retry_count: Optional[int] = None,
+    ) -> Dict[str, Any]:
+        """Commit the entire frozen plan before dispatch, or return the existing request."""
+        with self._get_connection() as conn:
+            cursor = conn.cursor()
+            cursor.execute("BEGIN IMMEDIATE")
+            now = self._checkpoint_timestamp(time.time())
+            if client_request_id is not None:
+                existing = cursor.execute("SELECT evaluation_id,request_fingerprint FROM evaluations WHERE client_request_id = ?",
+                                          (client_request_id,)).fetchone()
+                if existing:
+                    if existing["request_fingerprint"] != request_fingerprint:
+                        raise EvaluationConflict("The client request ID was already used for a different request.")
+                    return {"evaluation_id": existing["evaluation_id"], "created": False}
+            if not plan or len({item.task.task_id for item in plan}) != len(plan):
+                raise EvaluationConflict("An evaluation requires a nonempty, unique task plan.")
+            if any(item.task.run_id != summary.run_id or item.task.validation_status != "accepted" for item in plan):
+                raise EvaluationConflict("Only accepted tasks from the selected run can be planned.")
+            if retry_parent_id:
+                parent = cursor.execute("SELECT * FROM evaluations WHERE evaluation_id = ?", (retry_parent_id,)).fetchone()
+                if not parent or (parent["run_id"], parent["provider_id"], parent["model_id"]) != (
+                    summary.run_id, summary.provider_id, summary.model_id):
+                    raise EvaluationConflict("Retry requires the original run, provider and model.")
+                if retry_kind not in {"failed", "uncertain"}:
+                    raise EvaluationConflict("An explicit retry kind is required.")
+                if parent["checkpoint_version"] == 0 and retry_kind == "uncertain":
+                    raise EvaluationConflict("Legacy evaluations do not have uncertain checkpoints.")
+                if parent["checkpoint_version"] > 0:
+                    if parent["lease_token"] and (parent["lease_expires_at"] or 0) > time.time():
+                        raise EvaluationBusy("The source evaluation is still running.")
+                    for item in plan:
+                        checkpoint = cursor.execute("""SELECT c.*,p.status AS prediction_status
+                            FROM evaluation_task_checkpoints c LEFT JOIN predictions p ON p.id=c.prediction_id
+                            WHERE c.evaluation_id=? AND c.task_id=?""", (retry_parent_id, item.task.task_id)).fetchone()
+                        eligible = checkpoint and (checkpoint["state"] == "uncertain" if retry_kind == "uncertain"
+                            else checkpoint["state"] == "completed" and checkpoint["prediction_status"] == "failed")
+                        if not eligible or checkpoint["retry_evaluation_id"] is not None:
+                            raise EvaluationConflict("A source task is not retryable or already belongs to a retry evaluation.")
+                if expected_retry_count is not None:
+                    if parent["checkpoint_version"]:
+                        rows = cursor.execute("""SELECT c.task_id,c.state,p.status FROM evaluation_task_checkpoints c
+                            LEFT JOIN predictions p ON p.id=c.prediction_id
+                            WHERE c.evaluation_id=? AND c.retry_evaluation_id IS NULL""", (retry_parent_id,))
+                        current_ids = {row["task_id"] for row in rows if row["state"] == "uncertain"} if retry_kind == "uncertain" else {
+                            row["task_id"] for row in rows if row["state"] == "completed" and row["status"] == "failed"}
+                    else:
+                        current_ids = {row[0] for row in cursor.execute(
+                            "SELECT DISTINCT task_id FROM predictions WHERE evaluation_id=? AND status='failed'", (retry_parent_id,))}
+                    if len(current_ids) != expected_retry_count or current_ids != {item.task.task_id for item in plan}:
+                        raise EvaluationConflict("The retryable task count changed before reservation. Review and confirm the current count.")
+            provenance = {**summary.provenance, "task_ids": [item.task.task_id for item in plan],
+                          "task_set_sha256": public_task_set_sha256([item.task for item in plan])}
+            cursor.execute("""INSERT INTO evaluations (evaluation_id,run_id,model_id,status,total_tasks,
+                evaluated_tasks,successful_requests,failed_requests,correct_count,accuracy,
+                difficulty_breakdown_json,task_type_breakdown_json,created_at,is_mock,provider_id,provenance_json,
+                client_request_id,request_fingerprint,checkpoint_version)
+                VALUES (?,?,?,'pending',?,0,0,0,0,NULL,'{}','{}',?,?,?,?,?,?,1)""",
+                (summary.evaluation_id, summary.run_id, summary.model_id, len(plan), summary.created_at,
+                 summary.is_mock, summary.provider_id, json.dumps(provenance), client_request_id, request_fingerprint))
+            for ordinal, item in enumerate(plan):
+                cursor.execute("""INSERT INTO evaluation_task_checkpoints
+                    (evaluation_id,task_id,ordinal,state,public_task_json,image_sha256,prompt_sha256,scoring_sha256,created_at,updated_at)
+                    VALUES (?,?,?,'pending',?,?,?,?,?,?)""", (summary.evaluation_id, item.task.task_id, ordinal,
+                    item.task.to_public_safe().model_dump_json(), item.image_sha256, item.prompt_sha256, item.scoring_sha256, now, now))
+                if retry_parent_id:
+                    cursor.execute("""UPDATE evaluation_task_checkpoints SET retry_evaluation_id=?,updated_at=?
+                        WHERE evaluation_id=? AND task_id=? AND retry_evaluation_id IS NULL""",
+                        (summary.evaluation_id, now, retry_parent_id, item.task.task_id))
+            return {"evaluation_id": summary.evaluation_id, "created": True}
+
+    def get_evaluation_by_client_request_id(self, client_request_id: str,
+                                             request_fingerprint: Optional[str] = None) -> Optional[Dict[str, Any]]:
+        with self._get_connection() as conn:
+            row = conn.execute("SELECT evaluation_id,request_fingerprint FROM evaluations WHERE client_request_id=?", (client_request_id,)).fetchone()
+            if row and request_fingerprint is not None and row["request_fingerprint"] != request_fingerprint:
+                raise EvaluationConflict("The client request ID was already used for a different request.")
+        return self.get_evaluation(row["evaluation_id"]) if row else None
+
+    def get_evaluation_plan(self, evaluation_id: str) -> List[Dict[str, Any]]:
+        """Internal only: includes private scoring fingerprints, never expose through API records."""
+        with self._get_connection() as conn:
+            return [dict(row) for row in conn.execute("SELECT * FROM evaluation_task_checkpoints WHERE evaluation_id=? ORDER BY ordinal",
+                                                    (evaluation_id,))]
+
+    @staticmethod
+    def _checkpoint_timestamp(now: float) -> str:
+        return datetime.datetime.fromtimestamp(now, datetime.timezone.utc).isoformat()
+
+    @staticmethod
+    def _require_evaluation_lease(cursor, evaluation_id, token, epoch, now):
+        row = cursor.execute("""SELECT * FROM evaluations WHERE evaluation_id=? AND checkpoint_version>0
+            AND lease_token=? AND lease_epoch=? AND lease_expires_at>?""", (evaluation_id, token, epoch, now)).fetchone()
+        if not row:
+            raise EvaluationLeaseLost("The evaluation lease was lost or expired.")
+        return row
+
+    def acquire_evaluation_lease(self, evaluation_id: str, *, now: Optional[float] = None,
+                                 ttl: float = EVALUATION_LEASE_TTL) -> Dict[str, Any]:
+        if ttl < EVALUATION_LEASE_TTL:
+            raise ValueError("The lease must outlast the capped 120 second provider timeout.")
+        token = secrets.token_urlsafe(32)
+        with self._get_connection() as conn:
+            cursor = conn.cursor()
+            cursor.execute("BEGIN IMMEDIATE")
+            now = time.time() if now is None else now
+            row = cursor.execute("SELECT * FROM evaluations WHERE evaluation_id=?", (evaluation_id,)).fetchone()
+            if not row or row["checkpoint_version"] == 0:
+                raise EvaluationConflict("The evaluation has no durable execution plan.")
+            if row["lease_token"] and (row["lease_expires_at"] or 0) > now:
+                raise EvaluationBusy("Another worker owns the active evaluation lease.")
+            cursor.execute("""UPDATE evaluation_task_checkpoints SET state='uncertain',updated_at=?
+                WHERE evaluation_id=? AND state='in_flight'""", (self._checkpoint_timestamp(now), evaluation_id))
+            epoch = row["lease_epoch"] + 1
+            cursor.execute("UPDATE evaluations SET lease_token=?,lease_epoch=?,lease_expires_at=?,status='running' WHERE evaluation_id=?",
+                           (token, epoch, now + ttl, evaluation_id))
+            return {"lease_token": token, "lease_epoch": epoch, "lease_expires_at": now + ttl}
+
+    def claim_next_evaluation_task(self, evaluation_id: str, token: str, epoch: int,
+                                   *, now: Optional[float] = None) -> Optional[Dict[str, Any]]:
+        with self._get_connection() as conn:
+            cursor = conn.cursor()
+            cursor.execute("BEGIN IMMEDIATE")
+            now = time.time() if now is None else now
+            self._require_evaluation_lease(cursor, evaluation_id, token, epoch, now)
+            if cursor.execute("SELECT 1 FROM evaluation_task_checkpoints WHERE evaluation_id=? AND state='in_flight'",
+                              (evaluation_id,)).fetchone():
+                raise EvaluationConflict("A task is already in flight for this evaluation.")
+            row = cursor.execute("""SELECT * FROM evaluation_task_checkpoints WHERE evaluation_id=? AND state='pending'
+                ORDER BY ordinal LIMIT 1""", (evaluation_id,)).fetchone()
+            if not row:
+                return None
+            timestamp = self._checkpoint_timestamp(now)
+            cursor.execute("""UPDATE evaluation_task_checkpoints SET state='in_flight',claimed_at=?,updated_at=?
+                WHERE evaluation_id=? AND task_id=? AND state='pending'""", (timestamp, timestamp, evaluation_id, row["task_id"]))
+            cursor.execute("UPDATE evaluations SET lease_expires_at=? WHERE evaluation_id=?", (now + EVALUATION_LEASE_TTL, evaluation_id))
+            return {**dict(row), "state": "in_flight", "claimed_at": timestamp, "updated_at": timestamp}
+
+    @staticmethod
+    def _insert_prediction(cursor: sqlite3.Cursor, prediction: ModelPrediction) -> int:
+        cursor.execute("""INSERT INTO predictions (evaluation_id,task_id,model_id,response_text,parsed_answer,status,
+            latency_ms,tokens,scoring_rule_version,correct,error_message,error_category,is_mock,provider_id,provenance_json)
+            VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)""", (prediction.evaluation_id, prediction.task_id, prediction.model_id,
+            prediction.response_text, prediction.parsed_answer, prediction.status, prediction.latency_ms, prediction.tokens,
+            prediction.scoring_rule_version, None if prediction.correct is None else int(prediction.correct),
+            prediction.error_message, prediction.error_category, prediction.is_mock, prediction.provider_id, json.dumps(prediction.provenance)))
+        return cursor.lastrowid
+
+    @staticmethod
+    def _refresh_checkpoint_summary(cursor: sqlite3.Cursor, evaluation_id: str) -> None:
+        rows = cursor.execute("""SELECT c.public_task_json,p.status,p.correct,p.provenance_json
+            FROM evaluation_task_checkpoints c JOIN predictions p ON p.id=c.prediction_id
+            WHERE c.evaluation_id=? AND c.state='completed'""", (evaluation_id,)).fetchall()
+        successful = sum(row["status"] == "succeeded" for row in rows)
+        failed = sum(row["status"] == "failed" for row in rows)
+        correct = sum(row["status"] == "succeeded" and row["correct"] == 1 for row in rows)
+        difficulty, task_types, returned_models = {}, {}, set()
+        for row in rows:
+            task = json.loads(row["public_task_json"])
+            for group, key in ((difficulty, f"Level {task['difficulty']}"), (task_types, task["task_type"])):
+                entry = group.setdefault(key, {"total": 0, "correct": 0, "failed": 0})
+                entry["total"] += 1
+                entry["correct"] += int(row["status"] == "succeeded" and row["correct"] == 1)
+                entry["failed"] += int(row["status"] == "failed")
+            returned_model = json.loads(row["provenance_json"]).get("returned_model_id")
+            if returned_model:
+                returned_models.add(returned_model)
+        for group in (difficulty, task_types):
+            for entry in group.values():
+                scored = entry["total"] - entry["failed"]
+                entry["accuracy"] = round(entry["correct"] / scored, 4) if scored else None
+        provenance = json.loads(cursor.execute("SELECT provenance_json FROM evaluations WHERE evaluation_id=?", (evaluation_id,)).fetchone()[0])
+        provenance["returned_model_ids"] = sorted(returned_models)
+        cursor.execute("""UPDATE evaluations SET evaluated_tasks=?,successful_requests=?,failed_requests=?,correct_count=?,accuracy=?,
+            difficulty_breakdown_json=?,task_type_breakdown_json=?,provenance_json=? WHERE evaluation_id=?""",
+            (len(rows), successful, failed, correct, round(correct / successful, 4) if successful else None,
+             json.dumps(difficulty), json.dumps(task_types), json.dumps(provenance), evaluation_id))
+
+    def complete_evaluation_task(self, evaluation_id: str, task_id: str, prediction: ModelPrediction,
+                                 token: str, epoch: int, *, now: Optional[float] = None) -> None:
+        with self._get_connection() as conn:
+            cursor = conn.cursor()
+            cursor.execute("BEGIN IMMEDIATE")
+            now = time.time() if now is None else now
+            owner = self._require_evaluation_lease(cursor, evaluation_id, token, epoch, now)
+            row = cursor.execute("SELECT * FROM evaluation_task_checkpoints WHERE evaluation_id=? AND task_id=?",
+                                 (evaluation_id, task_id)).fetchone()
+            if not row or row["state"] != "in_flight" or (prediction.evaluation_id, prediction.task_id,
+                prediction.model_id, prediction.provider_id) != (evaluation_id, task_id, owner["model_id"], owner["provider_id"]):
+                raise EvaluationConflict("The prediction does not match the claimed evaluation task.")
+            stored_mock = bool(owner["is_mock"]) if owner["is_mock"] is not None else None
+            if prediction.is_mock is not stored_mock or any(prediction.provenance.get(field) != row[field]
+                for field in ("image_sha256", "prompt_sha256")):
+                raise EvaluationConflict("The prediction identity or actual public input hashes changed.")
+            if (prediction.status not in {"succeeded", "failed"}
+                or (prediction.status == "failed" and prediction.correct is not None)
+                or (prediction.status == "succeeded" and prediction.correct is None)):
+                raise EvaluationConflict("A completed request must have a valid scored or failed outcome.")
+            prediction_id = self._insert_prediction(cursor, prediction)
+            timestamp = self._checkpoint_timestamp(now)
+            cursor.execute("""UPDATE evaluation_task_checkpoints SET state='completed',prediction_id=?,completed_at=?,updated_at=?
+                WHERE evaluation_id=? AND task_id=?""", (prediction_id, timestamp, timestamp, evaluation_id, task_id))
+            self._refresh_checkpoint_summary(cursor, evaluation_id)
+
+    def finish_evaluation(self, evaluation_id: str, token: str, epoch: int, *, now: Optional[float] = None) -> None:
+        self._release_evaluation(evaluation_id, token, epoch, now=now, interrupted=False)
+
+    def interrupt_evaluation(self, evaluation_id: str, token: str, epoch: int, *, now: Optional[float] = None) -> None:
+        self._release_evaluation(evaluation_id, token, epoch, now=now, interrupted=True)
+
+    def _release_evaluation(self, evaluation_id, token, epoch, *, now, interrupted):
+        with self._get_connection() as conn:
+            cursor = conn.cursor()
+            cursor.execute("BEGIN IMMEDIATE")
+            now = time.time() if now is None else now
+            self._require_evaluation_lease(cursor, evaluation_id, token, epoch, now)
+            if not interrupted and cursor.execute("SELECT 1 FROM evaluation_task_checkpoints WHERE evaluation_id=? AND state='in_flight'",
+                                                  (evaluation_id,)).fetchone():
+                raise EvaluationConflict("An in-flight request must complete or be marked uncertain before release.")
+            if interrupted:
+                cursor.execute("UPDATE evaluation_task_checkpoints SET state='uncertain',updated_at=? WHERE evaluation_id=? AND state='in_flight'",
+                               (self._checkpoint_timestamp(now), evaluation_id))
+            remaining = cursor.execute("SELECT 1 FROM evaluation_task_checkpoints WHERE evaluation_id=? AND state!='completed' LIMIT 1",
+                                       (evaluation_id,)).fetchone()
+            self._refresh_checkpoint_summary(cursor, evaluation_id)
+            row = cursor.execute("SELECT successful_requests,failed_requests FROM evaluations WHERE evaluation_id=?", (evaluation_id,)).fetchone()
+            status = "interrupted" if remaining else "partial" if row["successful_requests"] and row["failed_requests"] else "failed" if row["failed_requests"] else "completed"
+            cursor.execute("UPDATE evaluations SET status=?,lease_token=NULL,lease_expires_at=NULL WHERE evaluation_id=?", (status, evaluation_id))
+
     def save_evaluation(
         self,
         summary: EvaluationSummary,
@@ -547,6 +812,10 @@ class BenchmarkStorage:
         """Save model evaluation summary and individual predictions."""
         with self._get_connection() as conn:
             cursor = conn.cursor()
+            cursor.execute("BEGIN IMMEDIATE")
+            existing = cursor.execute("SELECT checkpoint_version FROM evaluations WHERE evaluation_id=?", (summary.evaluation_id,)).fetchone()
+            if existing and existing["checkpoint_version"] > 0:
+                raise EvaluationConflict("Durable evaluations must be updated through their fenced checkpoints.")
             cursor.execute("""
             INSERT OR REPLACE INTO evaluations (
                 evaluation_id, run_id, model_id, status,
@@ -611,11 +880,40 @@ class BenchmarkStorage:
                 for pr in pred_rows
             ]
 
-            return {**self._evaluation_metadata(row), "predictions": predictions}
+            stats = self._checkpoint_counts(cursor, evaluation_id=evaluation_id)
+            return {**self._evaluation_metadata(row, stats.get(evaluation_id)), "predictions": predictions}
 
     @staticmethod
-    def _evaluation_metadata(row: sqlite3.Row) -> Dict[str, Any]:
+    def _checkpoint_counts(cursor: sqlite3.Cursor, *, evaluation_id=None, run_id=None) -> Dict[str, Any]:
+        query = """SELECT c.evaluation_id,c.state,c.retry_evaluation_id,p.status AS prediction_status
+            FROM evaluation_task_checkpoints c LEFT JOIN predictions p ON p.id=c.prediction_id WHERE """
+        if evaluation_id is not None:
+            query += "c.evaluation_id=?"
+            parameter = evaluation_id
+        else:
+            query += "c.evaluation_id IN (SELECT evaluation_id FROM evaluations WHERE run_id=?)"
+            parameter = run_id
+        statistics = {}
+        for checkpoint in cursor.execute(query, (parameter,)):
+            entry = statistics.setdefault(checkpoint["evaluation_id"], {
+                "checkpoint_counts": dict.fromkeys(("pending", "in_flight", "completed", "uncertain"), 0),
+                "retryable_failed": 0, "retryable_uncertain": 0, "retry_children": set()})
+            entry["checkpoint_counts"][checkpoint["state"]] += 1
+            if checkpoint["retry_evaluation_id"]:
+                entry["retry_children"].add(checkpoint["retry_evaluation_id"])
+            elif checkpoint["state"] == "uncertain":
+                entry["retryable_uncertain"] += 1
+            elif checkpoint["state"] == "completed" and checkpoint["prediction_status"] == "failed":
+                entry["retryable_failed"] += 1
+        for entry in statistics.values():
+            entry["retry_children"] = sorted(entry["retry_children"])
+        return statistics
+
+    @staticmethod
+    def _evaluation_metadata(row: sqlite3.Row, checkpoint_stats: Optional[Dict[str, Any]] = None) -> Dict[str, Any]:
         is_mock = bool(row["is_mock"]) if row["is_mock"] is not None else None
+        active = bool(row["lease_token"] and (row["lease_expires_at"] or 0) > time.time())
+        counts = checkpoint_stats["checkpoint_counts"] if checkpoint_stats else None
         return {
             "evaluation_id": row["evaluation_id"],
             "run_id": row["run_id"],
@@ -635,6 +933,15 @@ class BenchmarkStorage:
             "provider_id": row["provider_id"],
             "provenance": json.loads(row["provenance_json"]),
             "evaluation_mode": evaluation_mode(is_mock, row["provider_id"], row["successful_requests"]),
+            "client_request_id": row["client_request_id"],
+            "checkpoint_version": row["checkpoint_version"],
+            "checkpoint_counts": counts,
+            "retryable_failed": checkpoint_stats["retryable_failed"] if checkpoint_stats else row["failed_requests"],
+            "retryable_uncertain": checkpoint_stats["retryable_uncertain"] if checkpoint_stats else 0,
+            "retry_children": checkpoint_stats["retry_children"] if checkpoint_stats else [],
+            "execution": {"lease_active": active, "lease_epoch": row["lease_epoch"],
+                          "lease_expires_at": row["lease_expires_at"]} if row["checkpoint_version"] else None,
+            "resume_available": bool(counts and not active and (counts["pending"] or counts["in_flight"] or row["status"] == "running")),
         }
 
     def list_evaluations_for_run(self, run_id: str) -> List[Dict[str, Any]]:
@@ -643,4 +950,5 @@ class BenchmarkStorage:
             cursor = conn.cursor()
             cursor.execute("SELECT * FROM evaluations WHERE run_id = ? ORDER BY created_at DESC;", (run_id,))
             rows = cursor.fetchall()
-            return [self._evaluation_metadata(row) for row in rows]
+            stats = self._checkpoint_counts(cursor, run_id=run_id)
+            return [self._evaluation_metadata(row, stats.get(row["evaluation_id"])) for row in rows]

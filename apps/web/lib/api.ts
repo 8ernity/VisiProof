@@ -52,7 +52,90 @@ export interface GenerationRunResult {
 export interface EvaluationRunResult {
   evaluation_id: string;
   status: string;
-  summary: Pick<EvaluationSummary, "run_id" | "model_id" | "successful_requests" | "failed_requests" | "correct_count" | "accuracy">;
+  summary: EvaluationSummary;
+  replayed?: boolean;
+}
+
+export interface EvaluationIntent {
+  model_id: string;
+  provider: string;
+  sample_size?: number;
+  retry_failed_from?: string;
+  retry_uncertain_from?: string;
+  expected_retry_count?: number;
+  confirmed?: boolean;
+  acknowledge_duplicate_charge?: boolean;
+}
+
+export interface StoredEvaluationRequest {
+  run_id: string;
+  client_request_id: string;
+  payload: EvaluationIntent;
+}
+
+const EVALUATION_JOURNAL = "visiproof_evaluation_requests";
+type JournalStorage = Pick<Storage, "getItem" | "setItem">;
+
+// Copy only execution intent. Credentials must never enter the recovery journal.
+function evaluationIntent(input: EvaluationIntent): EvaluationIntent {
+  if (!input || !["mock", "openrouter", "openai", "groq"].includes(input.provider) || typeof input.model_id !== "string" || !input.model_id) throw new Error("Invalid saved evaluation request.");
+  const result: EvaluationIntent = { model_id: input.model_id, provider: input.provider };
+  if (input.sample_size !== undefined) {
+    if (!Number.isInteger(input.sample_size) || input.sample_size < 1 || input.sample_size > 100) throw new Error("Invalid saved evaluation sample size.");
+    result.sample_size = input.sample_size;
+  }
+  if (input.expected_retry_count !== undefined) {
+    if (!Number.isInteger(input.expected_retry_count) || input.expected_retry_count < 1 || input.expected_retry_count > 100) throw new Error("Invalid saved retry count.");
+    result.expected_retry_count = input.expected_retry_count;
+  }
+  for (const name of ["retry_failed_from", "retry_uncertain_from"] as const) {
+    if (input[name] !== undefined) {
+      if (typeof input[name] !== "string" || !input[name]) throw new Error("Invalid saved retry source.");
+      result[name] = input[name];
+    }
+  }
+  if (input.confirmed !== undefined) result.confirmed = input.confirmed === true;
+  if (input.acknowledge_duplicate_charge !== undefined) result.acknowledge_duplicate_charge = input.acknowledge_duplicate_charge === true;
+  return result;
+}
+
+function savedRequest(input: StoredEvaluationRequest): StoredEvaluationRequest {
+  if (!input || typeof input.run_id !== "string" || !input.run_id || typeof input.client_request_id !== "string" || !/^[A-Za-z0-9._:-]{1,128}$/.test(input.client_request_id)) throw new Error("Invalid saved evaluation request ID.");
+  return { run_id: input.run_id, client_request_id: input.client_request_id, payload: evaluationIntent(input.payload) };
+}
+
+export function readEvaluationJournal(storage: JournalStorage = sessionStorage): StoredEvaluationRequest[] {
+  const raw = storage.getItem(EVALUATION_JOURNAL);
+  if (!raw) return [];
+  const records = JSON.parse(raw);
+  if (!Array.isArray(records)) throw new Error("The saved evaluation journal is invalid. No request was sent.");
+  const normalized: StoredEvaluationRequest[] = records.map(savedRequest);
+  const identities = new Map<string, string>();
+  for (const record of normalized) {
+    const content = JSON.stringify(record);
+    if (identities.has(record.client_request_id) && identities.get(record.client_request_id) !== content) throw new Error("The recovery journal binds one request ID to different payloads. No request was sent.");
+    identities.set(record.client_request_id, content);
+  }
+  return normalized;
+}
+
+export function persistEvaluationRequest(input: StoredEvaluationRequest, storage: JournalStorage = sessionStorage): StoredEvaluationRequest {
+  const request = savedRequest(input);
+  const records = readEvaluationJournal(storage);
+  const existing = records.find(record => record.client_request_id === request.client_request_id);
+  if (existing && JSON.stringify(existing) !== JSON.stringify(request)) throw new Error("This request ID is already bound to a different payload. Recover the saved request or explicitly start a new evaluation.");
+  try { storage.setItem(EVALUATION_JOURNAL, JSON.stringify(existing ? records : [...records, request])); }
+  catch { throw new Error("Could not save the recovery request in browser session storage. No evaluation was sent."); }
+  return request;
+}
+
+export function newEvaluationRequest(runId: string, payload: EvaluationIntent): StoredEvaluationRequest {
+  if (typeof crypto === "undefined" || typeof crypto.randomUUID !== "function") throw new Error("Secure request IDs are unavailable. No evaluation was sent.");
+  return persistEvaluationRequest({ run_id: runId, client_request_id: crypto.randomUUID(), payload });
+}
+
+export function acknowledgeEvaluationRequest(clientRequestId: string, storage: JournalStorage = sessionStorage): void {
+  storage.setItem(EVALUATION_JOURNAL, JSON.stringify(readEvaluationJournal(storage).filter(record => record.client_request_id !== clientRequestId)));
 }
 
 async function requestError(response: Response, fallback: string): Promise<string> {
@@ -158,6 +241,14 @@ export interface EvaluationSummary {
   is_mock?: boolean | null;
   provider_id?: string;
   evaluation_mode?: "simulated" | "live" | "unverified";
+  client_request_id?: string | null;
+  checkpoint_version?: number;
+  checkpoint_counts?: { pending: number; in_flight: number; completed: number; uncertain: number } | null;
+  retryable_failed?: number;
+  retryable_uncertain?: number;
+  retry_children?: string[];
+  resume_available?: boolean;
+  execution?: { lease_active: boolean; lease_epoch: number; lease_expires_at: number | null } | null;
   difficulty_breakdown: Record<string, { total: number; correct: number; failed: number; accuracy: number | null }>;
   task_type_breakdown: Record<string, { total: number; correct: number; failed: number; accuracy: number | null }>;
   created_at: string;
@@ -296,7 +387,7 @@ export async function downloadDatasetExport(
 
 export async function startEvaluation(
   runId: string,
-  payload: { model_id: string; provider: string; api_key?: string; sample_size?: number; retry_failed_from?: string },
+  payload: EvaluationIntent & { api_key?: string; client_request_id?: string },
   reviewerKey?: string,
 ): Promise<EvaluationRunResult> {
   const headers: Record<string, string> = { "Content-Type": "application/json" };
@@ -315,6 +406,22 @@ export async function startEvaluation(
 }
 
 export const triggerEvaluation = startEvaluation;
+
+export async function fetchEvaluationRequest(clientRequestId: string): Promise<EvaluationSummary> {
+  const res = await fetch(`/api/v1/evaluation-requests/${encodeURIComponent(clientRequestId)}`);
+  if (!res.ok) throw Object.assign(new Error(await requestError(res, "Saved request could not be found.")), { status: res.status });
+  return res.json();
+}
+
+export async function resumeEvaluation(evaluationId: string, payload: { confirmed: true; api_key?: string }, reviewerKey?: string): Promise<EvaluationRunResult> {
+  const headers: Record<string, string> = { "Content-Type": "application/json" };
+  if (reviewerKey) headers["X-Reviewer-Key"] = reviewerKey;
+  const res = await fetch(`/api/v1/evaluations/${encodeURIComponent(evaluationId)}/resume`, {
+    method: "POST", headers, body: JSON.stringify(payload),
+  });
+  if (!res.ok) throw new Error(await requestError(res, "Resume did not start. Refresh history to check the worker lease and saved progress."));
+  return res.json();
+}
 
 export async function fetchEvaluationDetails(evaluationId: string): Promise<EvaluationSummary> {
   const res = await fetch(`/api/v1/evaluations/${evaluationId}`);

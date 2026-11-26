@@ -30,7 +30,7 @@ def evaluation_mode(is_mock: Optional[bool], provider_id: str, successful_reques
     """Only label proven real-provider successes as live evidence."""
     if is_mock is True:
         return "simulated"
-    if is_mock is False and provider_id in {"openrouter", "openai"} and successful_requests > 0:
+    if is_mock is False and provider_id in {"openrouter", "openai", "groq"} and successful_requests > 0:
         return "live"
     return "unverified"
 
@@ -257,6 +257,14 @@ class ModelPrediction(BaseModel):
     correct: Optional[bool] = Field(default=None, description="Scoring correctness decision (None if failed/skipped)")
     error_message: Optional[str] = Field(default=None, description="Error message if API call failed")
     error_category: Optional[str] = Field(default=None, description="Evidence-backed failure category")
+
+
+class EvaluationCheckpointPlan(BaseModel):
+    """Private frozen execution plan; scoring fingerprints never enter public responses."""
+    task: TaskRecord
+    image_sha256: str = Field(pattern=r"^[0-9a-f]{64}$")
+    prompt_sha256: str = Field(pattern=r"^[0-9a-f]{64}$")
+    scoring_sha256: str = Field(pattern=r"^[0-9a-f]{64}$")
 
 
 class EvaluationSummary(BaseModel):
