@@ -8,11 +8,13 @@ from __future__ import annotations
 
 import json
 import datetime
+import re
 import secrets
+import shutil
 import sqlite3
 import time
 from pathlib import Path
-from typing import Any, Dict, List, Optional, Tuple, Union
+from typing import Any, Dict, List, Optional, Union
 
 from .schemas import (
     AnswerKeyRecord,
@@ -212,13 +214,76 @@ class BenchmarkStorage:
                 PRIMARY KEY(evaluation_id,task_id), UNIQUE(evaluation_id,ordinal),
                 FOREIGN KEY(evaluation_id) REFERENCES evaluations(evaluation_id),
                 FOREIGN KEY(prediction_id) REFERENCES predictions(id))""")
+            cursor.execute("CREATE INDEX IF NOT EXISTS idx_runs_created ON runs(created_at DESC)")
+            cursor.execute("CREATE INDEX IF NOT EXISTS idx_tasks_run_status_id ON tasks(run_id, validation_status, task_id)")
+            cursor.execute("CREATE INDEX IF NOT EXISTS idx_validations_run_id ON validations(run_id)")
+            cursor.execute("CREATE INDEX IF NOT EXISTS idx_evaluations_run_created ON evaluations(run_id, created_at DESC)")
+            cursor.execute("CREATE INDEX IF NOT EXISTS idx_predictions_eval_id ON predictions(evaluation_id, id)")
             conn.commit()
 
-    def get_run_dir(self, run_id: str) -> Path:
-        """Get the directory path for a specific benchmark run."""
-        run_dir = self.data_dir / "runs" / run_id
-        run_dir.mkdir(parents=True, exist_ok=True)
+    @staticmethod
+    def validate_safe_id(identifier: str, label: str = "id") -> str:
+        """Reject empty, path-separator, or traversal identifiers."""
+        if (not isinstance(identifier, str)
+                or ".." in identifier
+                or not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9._-]{0,127}", identifier)):
+            raise ValueError(f"Invalid {label} parameter.")
+        return identifier
+
+    def get_run_dir(self, run_id: str, *, create: bool = False) -> Path:
+        """Resolve the confined directory path for a benchmark run without side-effect creation by default."""
+        safe_id = self.validate_safe_id(run_id, "run_id")
+        runs_root = (self.data_dir / "runs").resolve()
+        run_dir = (runs_root / safe_id).resolve()
+        try:
+            run_dir.relative_to(runs_root)
+        except ValueError as exc:
+            raise ValueError("Invalid run_id path outside runs root.") from exc
+        if create:
+            run_dir.mkdir(parents=True, exist_ok=True)
         return run_dir
+
+    def ensure_run_dir(self, run_id: str) -> Path:
+        """Explicitly create and return the confined run directory for write operations."""
+        return self.get_run_dir(run_id, create=True)
+
+    def resolve_existing_run_dir(self, run_id: str) -> Path:
+        """Look up an existing run directory on disk without creating it."""
+        run_dir = self.get_run_dir(run_id, create=False)
+        if not run_dir.is_dir():
+            raise FileNotFoundError(f"Run directory for '{run_id}' does not exist.")
+        return run_dir
+
+    def check_storage_capacity(self, *, max_runs: int = 500, max_bytes: int = 2 * 1024 * 1024 * 1024,
+                               min_free_bytes: int = 50 * 1024 * 1024) -> None:
+        """Verify run count, total stored bytes, and host free disk space stay within configured bounds."""
+        with self._get_connection() as conn:
+            run_count = int(conn.execute("SELECT COUNT(*) FROM runs").fetchone()[0])
+        if run_count >= max_runs:
+            raise ValueError(f"Configured run storage limit reached ({run_count}/{max_runs}).")
+        runs_root = self.data_dir / "runs"
+        if runs_root.exists():
+            used = sum(p.stat().st_size for p in runs_root.rglob("*") if p.is_file())
+            if used >= max_bytes:
+                raise ValueError("Configured dataset storage quota exceeded.")
+        usage = shutil.disk_usage(self.data_dir)
+        if usage.free < min_free_bytes:
+            raise ValueError("Insufficient free disk space for dataset generation.")
+
+    def recent_live_usage(self, window_seconds: int = 3600) -> Dict[str, int]:
+        """Measure recent non-mock provider request count and token consumption in the active window."""
+        cutoff = self._checkpoint_timestamp(time.time() - max(1, window_seconds))
+        with self._get_connection() as conn:
+            row = conn.execute(
+                """SELECT COUNT(*) AS reqs, COALESCE(SUM(COALESCE(p.tokens, 0)), 0) AS toks
+                   FROM predictions p
+                   JOIN evaluations e ON e.evaluation_id = p.evaluation_id
+                   WHERE (e.is_mock = 0 OR e.is_mock IS FALSE)
+                     AND e.provider_id != 'mock'
+                     AND e.created_at >= ?""",
+                (cutoff,),
+            ).fetchone()
+            return {"requests": int(row["reqs"] or 0), "tokens": int(row["toks"] or 0)}
 
     def save_run(
         self,
@@ -320,13 +385,33 @@ class BenchmarkStorage:
                 }),
             }
 
-    def list_runs(self) -> List[Dict[str, Any]]:
-        """List all benchmark runs in descending order of creation."""
+    def list_runs(self, limit: int = 100, offset: int = 0) -> List[Dict[str, Any]]:
+        """List benchmark runs in descending order of creation with SQL pagination."""
+        bounded_limit = min(max(1, limit), 500)
+        bounded_offset = max(0, offset)
         with self._get_connection() as conn:
             cursor = conn.cursor()
-            cursor.execute("SELECT * FROM runs ORDER BY created_at DESC;")
+            cursor.execute("SELECT * FROM runs ORDER BY created_at DESC LIMIT ? OFFSET ?;", (bounded_limit, bounded_offset))
             rows = cursor.fetchall()
-            distributions = self._difficulty_distributions(cursor)
+            if not rows:
+                return []
+            run_ids = [r["run_id"] for r in rows]
+            placeholders = ",".join("?" for _ in run_ids)
+            cursor.execute(
+                f"""SELECT run_id, difficulty, COUNT(*) AS generated,
+                           SUM(CASE WHEN validation_status = 'accepted' THEN 1 ELSE 0 END) AS accepted,
+                           SUM(CASE WHEN validation_status = 'rejected' THEN 1 ELSE 0 END) AS rejected
+                    FROM tasks WHERE run_id IN ({placeholders}) GROUP BY run_id, difficulty""",
+                tuple(run_ids),
+            )
+            distributions: Dict[str, Any] = {}
+            for row in cursor.fetchall():
+                distribution = distributions.setdefault(row["run_id"], {
+                    str(level): {"generated": 0, "accepted": 0, "rejected": 0} for level in range(1, 6)
+                })
+                distribution[str(row["difficulty"])] = {
+                    "generated": row["generated"], "accepted": row["accepted"], "rejected": row["rejected"]
+                }
             return [
                 {
                     "run_id": r["run_id"],
@@ -944,11 +1029,16 @@ class BenchmarkStorage:
             "resume_available": bool(counts and not active and (counts["pending"] or counts["in_flight"] or row["status"] == "running")),
         }
 
-    def list_evaluations_for_run(self, run_id: str) -> List[Dict[str, Any]]:
-        """List all evaluations conducted for a specific benchmark run."""
+    def list_evaluations_for_run(self, run_id: str, limit: int = 100, offset: int = 0) -> List[Dict[str, Any]]:
+        """List evaluations conducted for a specific benchmark run with SQL pagination."""
+        bounded_limit = min(max(1, limit), 500)
+        bounded_offset = max(0, offset)
         with self._get_connection() as conn:
             cursor = conn.cursor()
-            cursor.execute("SELECT * FROM evaluations WHERE run_id = ? ORDER BY created_at DESC;", (run_id,))
+            cursor.execute(
+                "SELECT * FROM evaluations WHERE run_id = ? ORDER BY created_at DESC LIMIT ? OFFSET ?;",
+                (run_id, bounded_limit, bounded_offset),
+            )
             rows = cursor.fetchall()
             stats = self._checkpoint_counts(cursor, run_id=run_id)
             return [self._evaluation_metadata(row, stats.get(row["evaluation_id"])) for row in rows]

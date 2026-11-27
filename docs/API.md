@@ -42,6 +42,11 @@ Evaluation creation, detail and list responses preserve `is_mock`, `provider_id`
 - Each request has one transport attempt and a bounded timeout. Valid terminal results are persisted with batch status `completed`, `partial` or `failed`; failed requests have null correctness. A failed batch with no scored responses has N/A accuracy, not0%. No automatic paid retry or application-level provider fallback occurs.
 - New submissions use durable task checkpoints. The historical terminal-only recovery limit is superseded by the contract below; older evaluations without a checkpoint plan remain readable but cannot be resumed.
 
+- `POST /api/v1/runs` executes CPU synthesis in a bounded worker thread (`asyncio.to_thread`), enforcing `MAX_CONCURRENT_GENERATION_JOBS` (HTTP `429`), `GENERATION_TIMEOUT_SECONDS` (HTTP `504`), storage/disk quotas (`507`), and `REQUIRE_AUTH_FOR_GENERATION` (default `true` in production, returning `401`/`403`).
+- `GET /api/v1/runs` and `GET /api/v1/runs/{run_id}/evaluations` support SQL pagination (`limit`, `offset`).
+- `GET /api/v1/runs/{run_id}/export` builds a temporary disk-backed ZIP (`create_export_zip_file`), streams via `FileResponse`, cleans up after response, and enforces `MAX_CONCURRENT_EXPORTS` (`429`) and `MAX_EXPORT_ARCHIVE_BYTES` (`413`).
+- `POST /api/v1/runs/{run_id}/evaluations` uses reproducible stratified task sampling (`select_evaluation_tasks`) prioritizing distinct images and balanced categories/difficulties, recording sampling metadata under `provenance.sampling`, and enforces `MAX_CONCURRENT_LIVE_EVALUATIONS`, `MAX_LIVE_TASKS_PER_EVALUATION`, `MAX_LIVE_REQUESTS_PER_WINDOW`, `MAX_LIVE_TOKENS_BUDGET`, `MAX_EVALUATION_DURATION_SECONDS`, and `REQUIRE_AUTH_FOR_EVALUATIONS` (default `true` in production).
+
 ### Durable submission and explicit recovery
 
 - `POST /api/v1/runs/{run_id}/evaluations` accepts `client_request_id` (1–128 characters, letters/digits/period/underscore/colon/hyphen). Clients should generate and persist this credential-free identifier before POST. Omitted IDs receive a returned server UUID for backward compatibility; resubmitting without reusing an ID represents a new evaluation.

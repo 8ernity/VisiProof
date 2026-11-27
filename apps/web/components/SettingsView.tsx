@@ -216,7 +216,7 @@ export default function SettingsView({
             <div className="text-[11px] text-zinc-500">
               {reviewerSaved && (
                 <span className="text-emerald-600 dark:text-emerald-400 font-semibold flex items-center gap-1">
-                  <Check className="w-3.5 h-3.5" /> Key saved to session
+                  <Check className="w-3.5 h-3.5" /> Key applied in memory
                 </span>
               )}
             </div>
@@ -291,7 +291,7 @@ export default function SettingsView({
               </button>
             </div>
             <p className="text-[11px] text-[#6E6E7A] dark:text-[#A1A1B3]">
-              Kept strictly in browser session storage. Never persisted to database or source control.
+              Kept strictly in React memory for this active page session. Never persisted to browser storage, database, or source control.
             </p>
           </div>
 
@@ -299,7 +299,7 @@ export default function SettingsView({
             <div className="text-[11px] text-zinc-500">
               {apiSaved && (
                 <span className="text-emerald-600 dark:text-emerald-400 font-semibold flex items-center gap-1">
-                  <Check className="w-3.5 h-3.5" /> Token stored for current session
+                  <Check className="w-3.5 h-3.5" /> Token applied in memory
                 </span>
               )}
             </div>
@@ -420,7 +420,7 @@ export default function SettingsView({
           <div className="flex items-start gap-2.5">
             <span className="w-1.5 h-1.5 rounded-full bg-emerald-500 mt-1.5 shrink-0" />
             <span>
-              <strong className="text-[#16161A] dark:text-[#F4F4F8]">In-Memory Keys:</strong> All session keys are stored in transient browser <code className="font-mono text-[11px] bg-zinc-100 dark:bg-white/10 px-1 py-0.5 rounded">sessionStorage</code> and cleared upon closing the tab.
+              <strong className="text-[#16161A] dark:text-[#F4F4F8]">In-Memory Keys:</strong> Credentials stay strictly in React memory and are cleared immediately upon page reload or tab close; never persisted to <code className="font-mono text-[11px] bg-zinc-100 dark:bg-white/10 px-1 py-0.5 rounded">sessionStorage</code> or <code className="font-mono text-[11px] bg-zinc-100 dark:bg-white/10 px-1 py-0.5 rounded">localStorage</code>.
             </span>
           </div>
         </div>

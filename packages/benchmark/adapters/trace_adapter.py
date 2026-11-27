@@ -12,13 +12,15 @@ from pathlib import Path
 from typing import Any, Dict, List, Optional, Tuple
 from PIL import Image, ImageStat
 
-# Ensure chart generator source is importable
-PROJECT_ROOT = Path(__file__).resolve().parent.parent.parent.parent
-CHART_SRC = PROJECT_ROOT / "research" / "trace" / "src"
-if str(CHART_SRC) not in sys.path:
-    sys.path.insert(0, str(CHART_SRC))
-
-from trace_tasks.tasks.registry import create_task
+# Prefer installed trace-tasks dependency; fall back to local research/trace/src only if present
+try:
+    from trace_tasks.tasks.registry import create_task
+except ImportError:
+    PROJECT_ROOT = Path(__file__).resolve().parent.parent.parent.parent
+    CHART_SRC = PROJECT_ROOT / "research" / "trace" / "src"
+    if CHART_SRC.exists() and str(CHART_SRC) not in sys.path:
+        sys.path.insert(0, str(CHART_SRC))
+    from trace_tasks.tasks.registry import create_task
 from ..schemas import AnswerKeyRecord, TaskRecord, ValidationCheck, ValidationReportRecord
 
 

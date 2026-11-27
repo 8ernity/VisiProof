@@ -351,6 +351,18 @@ export default function ResultsView({
           <div>
             <h3 className="text-sm font-bold text-[#16161A] dark:text-zinc-100">Model Comparison</h3>
             <p className="text-[11px] text-[#6E6E7A] dark:text-[#A1A1B3]">Verified live evaluations for this benchmark. Simulated and unverified results are excluded.</p>
+            {(() => {
+              const hashes = new Set(comparisons.slice(0, 4).map((ev) => ev.provenance?.task_set_sha256).filter(Boolean));
+              const counts = new Set(comparisons.slice(0, 4).map((ev) => ev.total_tasks));
+              if (comparisons.length > 1 && (hashes.size > 1 || (hashes.size === 0 && counts.size > 1))) {
+                return (
+                  <p className="text-[11px] font-semibold text-amber-700 dark:text-amber-300 mt-1" role="status">
+                    Not directly comparable — task sets differ across compared evaluations.
+                  </p>
+                );
+              }
+              return null;
+            })()}
           </div>
 
           <div className="space-y-3 pt-1">
@@ -359,14 +371,17 @@ export default function ResultsView({
               const acc = ev.successful_requests > 0 ? ev.correct_count / ev.successful_requests : 0;
               const pct = Math.round(acc * 100);
               const isCurrent = ev.evaluation_id === selectedEval?.evaluation_id;
+              const selectedHash = selectedEval?.provenance?.task_set_sha256;
+              const evHash = ev.provenance?.task_set_sha256;
+              const differentSet = Boolean(selectedHash && evHash && selectedHash !== evHash);
 
               return (
                 <div key={ev.evaluation_id} className="space-y-1">
-                  <div className="flex items-center justify-between text-xs">
-                    <span className={`font-semibold ${isCurrent ? "text-[#7C69EF] dark:text-[#9B8CFF]" : "text-[#16161A] dark:text-zinc-100"}`}>
-                      {ev.model_id}
+                  <div className="flex items-center justify-between text-xs gap-2">
+                    <span className={`font-semibold truncate ${isCurrent ? "text-[#7C69EF] dark:text-[#9B8CFF]" : "text-[#16161A] dark:text-zinc-100"}`}>
+                      {ev.model_id}{differentSet ? " (different task set)" : ""}
                     </span>
-                    <span className="font-mono font-bold text-[#16161A] dark:text-zinc-100">{formatAccuracy(acc)} ({ev.correct_count}/{ev.successful_requests})</span>
+                    <span className="font-mono font-bold text-[#16161A] dark:text-zinc-100 shrink-0">{formatAccuracy(acc)} ({ev.correct_count}/{ev.successful_requests})</span>
                   </div>
                   {/* Capsule Track */}
                   <div className="w-full h-3 bg-[#EAEAF2] dark:bg-[#242432] rounded-[3px] overflow-hidden p-0.5">

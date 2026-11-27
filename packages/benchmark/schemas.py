@@ -17,7 +17,9 @@ PUBLIC_VALIDATION_CODES = frozenset("""mask_shape_alignment mask_values_binary m
     question_visibility region_boundary_margin half_boundary_margin quadrant_boundary_margin unique_extremum
     spatial_boundary_margin comparison_precondition ambiguity_tie_check answer_recomputation
     rendered_chart_file_valid operands_visible_in_chart numerical_bars_visible_and_positive independent_data_recomputation
-    rendered_image_valid annotation_coordinate_in_bounds evidence_mark_pixel_grounded answer_ground_truth_present
+    rendered_image_valid rendered_image_hash_match defect_evidence_unobscured region_overlay_geometry
+    marker_annotations_visible marker_coordinate_grounding annotation_text_readability
+    annotation_coordinate_in_bounds evidence_mark_pixel_grounded answer_ground_truth_present
     prompt_text_valid image_file_exists image_file_missing rendered_pixel_needle_geometry
     independent_geometric_answer_recomputation non_empty_prompt""".split())
 
@@ -30,7 +32,7 @@ def evaluation_mode(is_mock: Optional[bool], provider_id: str, successful_reques
     """Only label proven real-provider successes as live evidence."""
     if is_mock is True:
         return "simulated"
-    if is_mock is False and provider_id in {"openrouter", "openai", "groq"} and successful_requests > 0:
+    if is_mock is False and provider_id in {"openrouter", "openai", "groq", "gemini"} and successful_requests > 0:
         return "live"
     return "unverified"
 
@@ -80,7 +82,7 @@ class DefectOptions(BaseModel):
         if not isinstance(v, (list, tuple)) or len(v) != 2:
             raise ValueError("Resolution must be a list of two positive integers [width, height]")
         w, h = v[0], v[1]
-        if not isinstance(w, int) or not isinstance(h, int):
+        if isinstance(w, bool) or isinstance(h, bool) or not isinstance(w, int) or not isinstance(h, int):
             raise ValueError("Resolution dimensions must be integers")
         if w < 64 or h < 64:
             raise ValueError(f"Resolution dimensions too small: [{w}, {h}]. Minimum allowed is 64x64.")

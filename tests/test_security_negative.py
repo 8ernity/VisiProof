@@ -344,3 +344,105 @@ def test_evidence_refs_leakage_prevented_in_public_export():
                 t = json.loads(line.strip())
                 assert t.get("evidence_refs") == [], "Public tasks.jsonl must not contain evidence_refs revealing defect counts"
 
+
+def test_read_only_run_dir_lookup_has_no_filesystem_side_effects(tmp_path):
+    """Phase 8.2: get_run_dir default lookup and unknown API lookups must NOT create directories."""
+    from packages.benchmark.storage import BenchmarkStorage
+
+    store = BenchmarkStorage(db_path=tmp_path / "db.sqlite", data_dir=tmp_path / "data")
+    unknown_dir = store.get_run_dir("unknown_run_id_999")
+    assert not unknown_dir.exists()
+
+    with pytest.raises(ValueError):
+        store.get_run_dir("../escape_attempt")
+    with pytest.raises(ValueError):
+        store.get_run_dir("bad/run")
+
+    resp = client.get("/api/v1/runs/nonexistent_probe_run/images/task_1")
+    assert resp.status_code == 404
+    assert not (settings.data_dir / "runs" / "nonexistent_probe_run").exists()
+
+
+def test_generation_auth_concurrency_timeout_and_quota_enforced(monkeypatch):
+    """Phase 5: enforce generation auth when configured, concurrent job cap (429), and storage quota (507)."""
+    from services.api.routers import runs as runs_router
+
+    # 1. Production / auth-required generation rejects unauthenticated or invalid credentials
+    monkeypatch.setattr(settings, "require_auth_for_generation", True)
+    unauth = client.post("/api/v1/runs", json={"family": "gauges", "difficulty_levels": [1], "count": 1})
+    assert unauth.status_code == 401
+    bad_auth = client.post(
+        "/api/v1/runs",
+        json={"family": "gauges", "difficulty_levels": [1], "count": 1},
+        headers={"X-Reviewer-Key": "wrong-key"},
+    )
+    assert bad_auth.status_code == 403
+
+    # 2. Exceeding concurrent generation cap returns 429
+    monkeypatch.setattr(settings, "require_auth_for_generation", False)
+    monkeypatch.setattr(runs_router, "_active_generation_jobs", settings.max_concurrent_generation_jobs)
+    busy = client.post("/api/v1/runs", json={"family": "gauges", "difficulty_levels": [1], "count": 1})
+    assert busy.status_code == 429
+
+    # 3. Storage quota / disk bound exceeded returns 507
+    monkeypatch.setattr(runs_router, "_active_generation_jobs", 0)
+    monkeypatch.setattr(settings, "max_disk_runs", 0)
+    quota = client.post("/api/v1/runs", json={"family": "gauges", "difficulty_levels": [1], "count": 1})
+    assert quota.status_code == 507
+
+
+def test_export_file_backed_size_limit_enforced(tmp_path):
+    """Phase 8.1: file-backed ZIP exporter respects max_archive_bytes without leaking temp files."""
+    from packages.benchmark.exporter import DatasetExporter
+    from packages.benchmark.orchestrator import BenchmarkOrchestrator
+    from packages.benchmark.schemas import GenerationSpec
+    from packages.benchmark.storage import BenchmarkStorage
+
+    store = BenchmarkStorage(db_path=tmp_path / "exp.db", data_dir=tmp_path / "exp_data")
+    manifest = BenchmarkOrchestrator(store).generate_run(
+        GenerationSpec(family="charts", task_types=["order_statistic_label"], difficulty_levels=[1], count=2, seed=11),
+        run_id="run_size_check",
+    )
+    run_dir = store.get_run_dir(manifest.run_id)
+    with pytest.raises(ValueError, match="maximum size"):
+        DatasetExporter.create_export_zip(run_dir, max_archive_bytes=10)
+
+
+def test_live_evaluation_auth_and_budget_limits_enforced(monkeypatch):
+    """Phase 6: production evaluation auth and configurable live task/rate/token caps fail closed."""
+    spec = {"family": "charts", "task_types": ["order_statistic_label"], "difficulty_levels": [1], "count": 2, "seed": 21}
+    create_resp = client.post("/api/v1/runs", json=spec)
+    assert create_resp.status_code == 200
+    run_id = create_resp.json()["run_id"]
+
+    # 1. Production evaluation auth protects evaluation endpoints
+    monkeypatch.setattr(settings, "require_auth_for_evaluations", True)
+    assert client.get(f"/api/v1/runs/{run_id}/evaluations").status_code == 401
+    assert client.post(f"/api/v1/runs/{run_id}/evaluations", json={"provider": "mock"}).status_code == 401
+    assert client.get(f"/api/v1/runs/{run_id}/evaluations", headers={"X-Reviewer-Key": "bad"}).status_code == 403
+
+    # 2. Live task cap / rate limit / token budget enforced before provider dispatch
+    monkeypatch.setattr(settings, "require_auth_for_evaluations", False)
+    monkeypatch.setattr(settings, "max_live_tasks_per_evaluation", 1)
+    cap_resp = client.post(
+        f"/api/v1/runs/{run_id}/evaluations",
+        json={"provider": "groq", "api_key": "gsk_test_dummy", "sample_size": 2},
+    )
+    assert cap_resp.status_code == 400
+
+    monkeypatch.setattr(settings, "max_live_tasks_per_evaluation", 100)
+    from services.api.routers import evaluations as eval_router
+    monkeypatch.setattr(eval_router.storage, "recent_live_usage", lambda window: {"requests": 200, "tokens": 100})
+    rate_resp = client.post(
+        f"/api/v1/runs/{run_id}/evaluations",
+        json={"provider": "groq", "api_key": "gsk_test_dummy", "sample_size": 2},
+    )
+    assert rate_resp.status_code == 429
+
+    monkeypatch.setattr(eval_router.storage, "recent_live_usage", lambda window: {"requests": 1, "tokens": 999999})
+    tok_resp = client.post(
+        f"/api/v1/runs/{run_id}/evaluations",
+        json={"provider": "groq", "api_key": "gsk_test_dummy", "sample_size": 2},
+    )
+    assert tok_resp.status_code == 429
+

@@ -18,6 +18,7 @@ PROVIDERS = {
     "openai": ("OpenAIVisionProvider", "https://api.openai.com/v1/chat/completions", "gpt-6-luna", "OPENAI_API_KEY"),
     "openrouter": ("OpenRouterVisionProvider", "https://openrouter.ai/api/v1/chat/completions", "google/gemini-2.5-flash", "OPENROUTER_API_KEY"),
     "groq": ("GroqVisionProvider", "https://api.groq.com/openai/v1/chat/completions", "qwen/qwen3.8-27b", "GROQ_API_KEY"),
+    "gemini": ("GeminiVisionProvider", "https://generativelanguage.googleapis.com/v1beta/openai/chat/completions", "gemini-3.8-flash", "GEMINI_API_KEY"),
 }
 PRIVATE_CANARY = "private-oracle-canary-f83d"
 
@@ -49,6 +50,7 @@ def offline_http(monkeypatch):
     monkeypatch.setenv("OPENAI_API_KEY", "")
     monkeypatch.setenv("OPENROUTER_API_KEY", "")
     monkeypatch.setenv("GROQ_API_KEY", "")
+    monkeypatch.setenv("GEMINI_API_KEY", "")
     return state
 
 
@@ -117,9 +119,14 @@ def test_independent_providers_send_identical_public_content_with_separate_crede
         elif provider_id == "openrouter":
             assert payload["max_tokens"] == 300 and payload["temperature"] == 0
             assert payload["provider"]["allow_fallbacks"] is False
-        else:
+        elif provider_id == "groq":
             assert payload["max_completion_tokens"] == 300 and payload["reasoning_effort"] == "none"
             assert payload["temperature"] == 0 and payload["service_tier"] == "on_demand"
+            assert "provider" not in payload and "max_tokens" not in payload
+            assert "HTTP-Referer" not in call["headers"] and "X-Title" not in call["headers"]
+        else:
+            assert payload["max_completion_tokens"] == 1500 and payload["reasoning_effort"] == "none"
+            assert payload["temperature"] == 0
             assert "provider" not in payload and "max_tokens" not in payload
             assert "HTTP-Referer" not in call["headers"] and "X-Title" not in call["headers"]
     assert all(message == messages[0] for message in messages)
@@ -314,3 +321,39 @@ def test_health_reports_configuration_only_and_never_credentials(readiness_api, 
     assert offline_http["calls"] == []
     serialized = json.dumps(data).lower()
     assert all(value not in serialized for value in ("health-secret-canary", "fixture-reviewer-credential", '"online": true', "production-ready"))
+
+
+def test_gemini_pro_uses_low_reasoning_effort_while_flash_disables_thinking(public_scene, offline_http):
+    run_dir, task, answer = public_scene
+    for model_id, expected_effort in [("gemini-2.5-flash-lite", "none"), ("gemini-2.5-pro", "low")]:
+        offline_http["responses"].append(completion())
+        provider = engine.GeminiVisionProvider(model_id=model_id, api_key="fixture-gemini")
+        summary, _ = asyncio.run(engine.MultimodalEvaluator(provider).evaluate_batch(
+            f"gemini-{model_id}", task.run_id, [task], {task.task_id: answer}, run_dir))
+        assert summary.correct_count == 1
+        assert offline_http["calls"][-1]["json"]["reasoning_effort"] == expected_effort
+        assert offline_http["calls"][-1]["json"]["max_completion_tokens"] == 1500
+
+
+def test_gemini_ai_studio_aq_auth_key_routes_to_native_generate_content(public_scene, offline_http):
+    run_dir, task, answer = public_scene
+    offline_http["responses"].append(httpx.Response(200, json={
+        "modelVersion": "gemini-2.5-pro-001",
+        "candidates": [{"finishReason": "STOP", "content": {"parts": [
+            {"thought": True, "text": "thinking..."},
+            {"text": "Alpha"},
+        ]}}],
+        "usageMetadata": {"totalTokenCount": 42},
+    }))
+    provider = engine.GeminiVisionProvider(model_id="gemini-2.5-pro", api_key="AQ.fixture-aistudio-auth-key")
+    summary, predictions = asyncio.run(engine.MultimodalEvaluator(provider).evaluate_batch(
+        "gemini-aq", task.run_id, [task], {task.task_id: answer}, run_dir))
+    assert summary.correct_count == 1
+    assert predictions[0].tokens == 42
+    assert predictions[0].provenance["returned_model_id"] == "gemini-2.5-pro-001"
+    call = offline_http["calls"][-1]
+    assert call["url"] == "https://generativelanguage.googleapis.com/v1beta/models/gemini-2.5-pro:generateContent"
+    assert call["headers"]["x-goog-api-key"] == "AQ.fixture-aistudio-auth-key"
+    assert "Authorization" not in call["headers"]
+    assert call["json"]["generationConfig"]["thinkingConfig"]["thinkingBudget"] == 1024
+    assert "private/mask.png" not in json.dumps(call)

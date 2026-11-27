@@ -24,7 +24,7 @@ def checkpoint_store(tmp_path):
 
 
 def plan_for(storage, count=3):
-    base = storage.get_run_dir("run-checkpoints")
+    base = storage.ensure_run_dir("run-checkpoints")
     plan = []
     for index in range(count):
         image = base / f"task-{index}.png"

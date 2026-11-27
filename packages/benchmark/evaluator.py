@@ -16,7 +16,7 @@ import re
 import time
 from abc import ABC, abstractmethod
 from pathlib import Path
-from typing import Any, Dict, List, Optional, Set, Tuple
+from typing import Any, Dict, List, Optional, Tuple
 
 import httpx
 
@@ -28,16 +28,119 @@ from .schemas import (
     public_task_set_sha256,
 )
 
-DEFAULT_MODEL_IDS = {"mock": "mock_vision_v1", "openrouter": "google/gemini-2.5-flash", "openai": "gpt-6-luna",
-                     "groq": "qwen/qwen3.8-27b"}
+DEFAULT_MODEL_IDS = {
+    "mock": "mock_vision_v1",
+    "openrouter": "google/gemini-2.5-flash",
+    "openai": "gpt-6-luna",
+    "groq": "qwen/qwen3.8-27b",
+    "gemini": "gemini-3.8-flash",
+}
 
 
 def vision_prompt(question: str) -> str:
-    return f"{question}\n\nPlease provide a direct, concise answer. State your final answer clearly on the last line."
+    return (
+        f"{question}\n\n"
+        "Respond concisely without step-by-step explanation. "
+        "Return only the requested JSON object if a JSON format is specified, "
+        "otherwise state your final answer clearly on the last line."
+    )
 
 
 def public_question(task: TaskRecord) -> str:
     return task.question + ("\n\nOptions:\n" + "\n".join(task.options) if task.options else "")
+
+
+def select_evaluation_tasks(
+    accepted_tasks: List[TaskRecord],
+    sample_size: int,
+) -> Tuple[List[TaskRecord], Dict[str, Any]]:
+    """Deterministically select a balanced, distinct-image-prioritized subset of accepted tasks."""
+    ordered = sorted(accepted_tasks, key=lambda t: t.task_id)
+    if sample_size <= 0 or not ordered:
+        return [], {
+            "sampling_method": "stratified_image_balanced_v1",
+            "requested_sample_size": sample_size,
+            "available_accepted_tasks": len(ordered),
+            "selected_count": 0,
+            "distinct_images_selected": 0,
+            "distinct_images_available": 0,
+            "fully_balanced": False,
+            "balance_note": "No accepted tasks available for sampling.",
+        }
+
+    all_images = {t.image_id or t.image_path or t.task_id for t in ordered}
+    all_categories = {t.task_type for t in ordered}
+    all_difficulties = {t.difficulty for t in ordered}
+
+    if sample_size >= len(ordered):
+        selected = ordered
+        sampling_method = "full_accepted_set"
+    else:
+        sampling_method = "stratified_image_balanced_v1"
+        remaining = list(ordered)
+        selected = []
+        image_counts: Dict[str, int] = {}
+        cat_counts_sel: Dict[str, int] = {}
+        diff_counts_sel: Dict[int, int] = {}
+        fam_counts_sel: Dict[str, int] = {}
+
+        while len(selected) < sample_size and remaining:
+            best_idx = min(
+                range(len(remaining)),
+                key=lambda idx: (
+                    image_counts.get(remaining[idx].image_id or remaining[idx].image_path or remaining[idx].task_id, 0),
+                    cat_counts_sel.get(remaining[idx].task_type, 0),
+                    diff_counts_sel.get(remaining[idx].difficulty, 0),
+                    fam_counts_sel.get(remaining[idx].family, 0),
+                    remaining[idx].task_id,
+                ),
+            )
+            chosen = remaining.pop(best_idx)
+            selected.append(chosen)
+            img_key = chosen.image_id or chosen.image_path or chosen.task_id
+            image_counts[img_key] = image_counts.get(img_key, 0) + 1
+            cat_counts_sel[chosen.task_type] = cat_counts_sel.get(chosen.task_type, 0) + 1
+            diff_counts_sel[chosen.difficulty] = diff_counts_sel.get(chosen.difficulty, 0) + 1
+            fam_counts_sel[chosen.family] = fam_counts_sel.get(chosen.family, 0) + 1
+
+        selected.sort(key=lambda t: t.task_id)
+
+    selected_images = {t.image_id or t.image_path or t.task_id for t in selected}
+    cat_counts: Dict[str, int] = {}
+    diff_counts: Dict[str, int] = {}
+    for t in selected:
+        cat_counts[t.task_type] = cat_counts.get(t.task_type, 0) + 1
+        diff_counts[str(t.difficulty)] = diff_counts.get(str(t.difficulty), 0) + 1
+
+    limitations: List[str] = []
+    if len(selected_images) < len(selected):
+        limitations.append(
+            f"Shared source images reused ({len(selected_images)} distinct images across {len(selected)} tasks)"
+        )
+    if len(cat_counts) < len(all_categories):
+        limitations.append("Sample size smaller than available category coverage")
+    if len(diff_counts) < len(all_difficulties):
+        limitations.append("Sample size smaller than available difficulty coverage")
+    if cat_counts and max(cat_counts.values()) - min(cat_counts.values()) > 1:
+        limitations.append("Available accepted pool has uneven category counts")
+
+    metadata = {
+        "sampling_method": sampling_method,
+        "requested_sample_size": sample_size,
+        "available_accepted_tasks": len(ordered),
+        "selected_count": len(selected),
+        "distinct_images_selected": len(selected_images),
+        "distinct_images_available": len(all_images),
+        "task_type_counts": cat_counts,
+        "difficulty_counts": diff_counts,
+        "fully_balanced": len(limitations) == 0,
+        "balance_note": (
+            "Balanced across distinct images, categories, and difficulties."
+            if not limitations
+            else "; ".join(limitations)
+        ),
+    }
+    return selected, metadata
 
 
 def task_request_provenance(task: TaskRecord, base_dir: Path) -> Dict[str, Any]:
@@ -48,6 +151,28 @@ def task_request_provenance(task: TaskRecord, base_dir: Path) -> Dict[str, Any]:
         image_hash = None
     return {"image_sha256": image_hash,
             "prompt_sha256": hashlib.sha256(vision_prompt(public_question(task)).encode("utf-8")).hexdigest()}
+
+
+def _safe_http_error_detail(resp: httpx.Response, provider_name: str, api_key: str) -> str:
+    msg = ""
+    try:
+        payload = resp.json()
+        if isinstance(payload, dict):
+            err = payload.get("error")
+            if isinstance(err, dict):
+                msg = str(err.get("message") or "").strip()
+            elif isinstance(err, str):
+                msg = err.strip()
+            elif isinstance(payload.get("message"), str):
+                msg = payload["message"].strip()
+    except Exception:
+        msg = ""
+    if msg:
+        if api_key:
+            msg = msg.replace(api_key, "[REDACTED]")
+        msg = " ".join(msg.split())[:180]
+        return f"HTTP {resp.status_code}: {provider_name} request failed — {msg}"
+    return f"HTTP {resp.status_code}: {provider_name} request failed."
 
 
 def failure_category(error: str) -> str:
@@ -187,10 +312,14 @@ class _ChatCompletionsVisionProvider(BaseVisionProvider):
             latency = round((time.perf_counter() - started) * 1000, 2)
             self.last_request_metadata["http_status"] = resp.status_code
             if resp.status_code != 200:
-                return "", latency, None, f"HTTP {resp.status_code}: {self.provider_name} request failed."
+                return "", latency, None, _safe_http_error_detail(resp, self.provider_name, self.api_key)
             try:
                 data = resp.json()
-                content = data["choices"][0]["message"]["content"]
+                choice = data["choices"][0]
+                message = choice["message"]
+                content = message.get("content")
+                reasoning = message.get("reasoning") or message.get("reasoning_content")
+                finish_reason = choice.get("finish_reason")
                 tokens = data.get("usage", {}).get("total_tokens")
                 returned_model = data.get("model")
             except (ValueError, KeyError, IndexError, TypeError, AttributeError):
@@ -199,6 +328,13 @@ class _ChatCompletionsVisionProvider(BaseVisionProvider):
                 and returned_model != self.api_key and not returned_model.startswith("sk-")):
                 self.last_request_metadata["returned_model_id"] = returned_model
             if not isinstance(content, str) or not content.strip():
+                if isinstance(reasoning, str) and reasoning.strip():
+                    return (
+                        "",
+                        latency,
+                        tokens if type(tokens) is int and tokens >= 0 else None,
+                        f"Model spent its output budget on internal reasoning before producing a final answer (finish_reason={finish_reason or 'unknown'}). Use a direct non-reasoning model or provider with larger reasoning budget.",
+                    )
                 return "", latency, None, "Empty or non-text response returned by provider."
             return content, latency, tokens if type(tokens) is int and tokens >= 0 else None, None
         except httpx.TimeoutException:
@@ -245,6 +381,106 @@ class GroqVisionProvider(_ChatCompletionsVisionProvider):
                 "service_tier": "on_demand"}
 
 
+class GeminiVisionProvider(_ChatCompletionsVisionProvider):
+    """Direct Google Gemini vision transport supporting AI Studio OpenAI-compat and native AQ. auth keys."""
+
+    provider_id = "gemini"
+    provider_name = "Google Gemini"
+    api_key_env = "GEMINI_API_KEY"
+    endpoint = "https://generativelanguage.googleapis.com/v1beta/openai/chat/completions"
+    ai_studio_native_base = "https://generativelanguage.googleapis.com/v1beta/models"
+
+    def request_parameters(self) -> Dict[str, Any]:
+        # Gemini counts thinking tokens inside max_completion_tokens; Pro models do not allow reasoning_effort='none'.
+        effort = "low" if "pro" in self.model_id.lower() else "none"
+        return {"max_completion_tokens": 1500, "reasoning_effort": effort, "temperature": 0.0}
+
+    async def predict(self, image_path: Path, question: str) -> Tuple[str, float, Optional[int], Optional[str]]:
+        if not self.api_key.startswith("AQ."):
+            return await super().predict(image_path, question)
+
+        self.last_request_metadata = {"transport_attempts": 0}
+        if not self.api_key:
+            return "", 0.0, None, f"{self.provider_name} API key is not configured."
+        if not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9._-]{0,127}", self.model_id):
+            return "", 0.0, None, "Invalid Gemini model identifier."
+        if not image_path.exists():
+            return "", 0.0, None, "Image file not found."
+        try:
+            with image_path.open("rb") as f:
+                image_bytes = f.read()
+                b64_data = base64.b64encode(image_bytes).decode("utf-8")
+        except OSError:
+            return "", 0.0, None, "Failed to read image file."
+
+        prompt_text = vision_prompt(question)
+        gen_config: Dict[str, Any] = {"temperature": 0.0, "maxOutputTokens": 1500}
+        if "2.5" in self.model_id:
+            gen_config["thinkingConfig"] = {
+                "thinkingBudget": 1024 if "pro" in self.model_id.lower() else 0,
+            }
+
+        payload = {
+            "contents": [{
+                "role": "user",
+                "parts": [
+                    {"text": prompt_text},
+                    {"inlineData": {"mimeType": "image/png", "data": b64_data}},
+                ],
+            }],
+            "generationConfig": gen_config,
+        }
+        url = f"{self.ai_studio_native_base}/{self.model_id}:generateContent"
+        headers = {"x-goog-api-key": self.api_key, "Content-Type": "application/json"}
+        self.last_request_metadata.update({
+            "image_sha256": hashlib.sha256(image_bytes).hexdigest(),
+            "prompt_sha256": hashlib.sha256(prompt_text.encode("utf-8")).hexdigest(),
+        })
+
+        started = time.perf_counter()
+        self.last_request_metadata["transport_attempts"] = 1
+        try:
+            async with httpx.AsyncClient(timeout=self.timeout_s) as client:
+                resp = await client.post(url, headers=headers, json=payload)
+            latency = round((time.perf_counter() - started) * 1000, 2)
+            self.last_request_metadata["http_status"] = resp.status_code
+            if resp.status_code != 200:
+                return "", latency, None, _safe_http_error_detail(resp, self.provider_name, self.api_key)
+            try:
+                data = resp.json()
+                candidates = data.get("candidates") or []
+                candidate = candidates[0] if candidates else {}
+                parts = (candidate.get("content") or {}).get("parts") or []
+                text_parts = [
+                    p["text"] for p in parts
+                    if isinstance(p, dict) and not p.get("thought") and isinstance(p.get("text"), str) and p["text"].strip()
+                ]
+                content = "\n".join(text_parts).strip()
+                finish_reason = candidate.get("finishReason")
+                tokens = (data.get("usageMetadata") or {}).get("totalTokenCount")
+                returned_model = data.get("modelVersion")
+            except (ValueError, KeyError, IndexError, TypeError, AttributeError):
+                return "", latency, None, "Invalid response returned by provider."
+            if (isinstance(returned_model, str) and re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9._:/+-]{0,199}", returned_model)
+                and returned_model != self.api_key and not returned_model.startswith("AQ.")):
+                self.last_request_metadata["returned_model_id"] = returned_model
+            if not content:
+                if finish_reason == "MAX_TOKENS":
+                    return (
+                        "",
+                        latency,
+                        tokens if type(tokens) is int and tokens >= 0 else None,
+                        "Model spent its output budget before producing a final answer (finishReason=MAX_TOKENS).",
+                    )
+                return "", latency, None, "Empty or non-text response returned by provider."
+            return content, latency, tokens if type(tokens) is int and tokens >= 0 else None, None
+        except httpx.TimeoutException:
+            error = f"Request timed out after {self.timeout_s}s."
+        except Exception:
+            error = f"{self.provider_name} transport request failed."
+        return "", round((time.perf_counter() - started) * 1000, 2), None, error
+
+
 def normalize_text(text: str) -> str:
     """Normalize string for robust comparison, stripping harmless formatting and punctuation."""
     if not text:
@@ -262,54 +498,20 @@ def normalize_text(text: str) -> str:
     return t.lower()
 
 
-def parse_model_answer(response_text: str, answer_type: str = "string") -> str:
-    """Extract candidate final answer from raw model output."""
-    if not response_text:
-        return ""
-
-    lines = [line.strip() for line in response_text.strip().split("\n") if line.strip()]
-    if not lines:
-        return ""
-
-    # Check last line for "answer is: X" or "final answer: X"
-    last_line = lines[-1]
-    patterns = [
-        r"(?:the\s+)?final\s+answer(?:\s+is)?[:\s]+(?:\*\*)?([^\*\n]+)(?:\*\*)?",
-        r"(?:the\s+)?answer(?:\s+is)?[:\s]+(?:\*\*)?([^\*\n]+)(?:\*\*)?",
-        r"therefore,?\s+(?:the\s+answer\s+is\s+)?([^\*\n]+)",
-    ]
-    for pat in patterns:
-        m = re.search(pat, last_line, re.IGNORECASE)
-        if m:
-            candidate = m.group(1).strip()
-            if candidate:
-                return candidate
-
-    # Search through whole text if not found in last line
-    for line in reversed(lines):
-        for pat in patterns:
-            m = re.search(pat, line, re.IGNORECASE)
-            if m:
-                candidate = m.group(1).strip()
-                if candidate:
-                    return candidate
-
-    # Fallback to last non-empty line
-    return last_line.strip()
-
-
 def _has_negation(tokens: List[str]) -> bool:
     """Check if token list contains explicit negation."""
     negation_words = {
         "not", "no", "never", "neither", "none", "cannot", "can't",
         "isn't", "aren't", "wasn't", "weren't", "won't", "wouldn't",
-        "doesn't", "don't", "didn't", "unsafe", "incorrect", "false", "non"
+        "doesn't", "don't", "didn't", "unsafe", "incorrect", "false", "non",
     }
     return any(t in negation_words or t.endswith("n't") for t in tokens)
 
 
 def _has_disjunction_or_ambiguity(text: str) -> bool:
-    """Check if prediction text contains disjunctive, alternative, or ambiguous phrasing."""
+    """Check if prediction text contains disjunctive, hedging, or ambiguous phrasing."""
+    if text.strip().endswith("?"):
+        return True
     patterns = [
         r"\bor\b",
         r"\beither\b",
@@ -317,14 +519,129 @@ def _has_disjunction_or_ambiguity(text: str) -> bool:
         r"\bversus\b",
         r"\bmaybe\b",
         r"\bperhaps\b",
+        r"\bpossibly\b",
+        r"\bprobably\b",
+        r"\blikely\b",
+        r"\bapprox\.?\b",
+        r"\bapproximately\b",
+        r"\broughly\b",
+        r"\baround\b",
+        r"\babout\b",
+        r"\bmight\b",
+        r"\buncertain\b",
+        r"\bunsure\b",
         r"\bnot sure\b",
         r"\bcould be\b",
+        r"\bcannot determine\b",
+        r"\bcan't determine\b",
+        r"\bunable to determine\b",
+        r"\bhard to tell\b",
+        r"\bbetween\b",
         r"\s+/\s+",
     ]
     for pat in patterns:
         if re.search(pat, text, re.IGNORECASE):
             return True
     return False
+
+
+def _extract_json_answer(response_text: str) -> Optional[str]:
+    """Extract the 'answer' field from the last valid JSON object or fenced JSON block."""
+    def _coerce_value(val: Any) -> Optional[str]:
+        if isinstance(val, bool):
+            return "true" if val else "false"
+        if isinstance(val, (int, float)):
+            return str(val)
+        if isinstance(val, str):
+            stripped = val.strip()
+            return stripped if stripped else None
+        return None
+
+    def _from_candidate_text(text: str) -> Optional[str]:
+        decoder = json.JSONDecoder()
+        for idx in reversed([i for i, ch in enumerate(text) if ch == "{"]):
+            try:
+                obj, _ = decoder.raw_decode(text, idx)
+            except ValueError:
+                continue
+            if isinstance(obj, dict) and "answer" in obj and obj["answer"] is not None:
+                # Preserve immediate sentence-level negation/uncertainty right before the JSON object.
+                prefix_line = text[:idx].splitlines()[-1] if idx > 0 and text[:idx].strip() else ""
+                prefix_clause = re.split(r"[,;.]", prefix_line)[-1].strip()
+                prefix_tail = re.findall(r"\b[\w']+\b", prefix_clause.lower())[-4:]
+                if _has_negation(prefix_tail) or _has_disjunction_or_ambiguity(" ".join(prefix_tail)):
+                    return text.splitlines()[-1].strip()
+                extracted = _coerce_value(obj["answer"])
+                if extracted is not None:
+                    return extracted
+        return None
+
+    fenced_blocks = list(re.finditer(r"```(?:json)?\s*([\s\S]*?)```", response_text, re.IGNORECASE))
+    for match in reversed(fenced_blocks):
+        extracted = _from_candidate_text(match.group(1))
+        if extracted is not None:
+            return extracted
+
+    return _from_candidate_text(response_text)
+
+
+def parse_model_answer(response_text: str, answer_type: str = "string") -> str:
+    """Extract candidate final answer from raw model output.
+
+    Policy for multi-step reasoning:
+    - If a valid JSON object (fenced or inline) specifies an 'answer' field without immediate negation/hedging,
+      extract that 'answer' field cleanly.
+    - If a line states an explicit final answer marker (e.g. 'Final answer: X', 'The answer is: X')
+      without immediate negation/hedging modifying the marker itself (e.g. 'I don't think the answer is: X'),
+      extract X so upstream scratchpad reasoning does not poison an explicit conclusion.
+    - Any negation, uncertainty, or contradiction inside X itself is still rejected strictly by score_prediction.
+    """
+    if not response_text:
+        return ""
+
+    json_answer = _extract_json_answer(response_text)
+    if json_answer is not None:
+        return json_answer
+
+    lines = [
+        line.strip()
+        for line in response_text.strip().split("\n")
+        if line.strip() and not re.fullmatch(r"```[a-zA-Z0-9_-]*", line.strip())
+    ]
+    if not lines:
+        return ""
+
+    patterns = [
+        r"(?:the\s+)?final\s+answer(?:\s+is)?[:\s]+(?:\*\*)?([^\*\n]+)(?:\*\*)?",
+        r"(?:the\s+)?answer(?:\s+is)?[:\s]+(?:\*\*)?([^\*\n]+)(?:\*\*)?",
+        r"therefore,?\s+(?:the\s+answer\s+is\s+)?([^\*\n]+)",
+    ]
+
+    def _extract_from_line(line: str) -> Optional[str]:
+        for pat in patterns:
+            m = re.search(pat, line, re.IGNORECASE)
+            if m:
+                prefix = line[:m.start()].strip()
+                prefix_clause = re.split(r"[,;.]", prefix)[-1].strip()
+                prefix_tail = re.findall(r"\b[\w']+\b", prefix_clause.lower())[-4:]
+                if _has_negation(prefix_tail) or _has_disjunction_or_ambiguity(" ".join(prefix_tail)):
+                    return line.strip()
+                candidate = m.group(1).strip()
+                if candidate:
+                    return candidate
+        return None
+
+    last_line = lines[-1]
+    extracted = _extract_from_line(last_line)
+    if extracted is not None:
+        return extracted
+
+    for line in reversed(lines):
+        extracted = _extract_from_line(line)
+        if extracted is not None:
+            return extracted
+
+    return last_line.strip()
 
 
 def _extract_all_numeric_values(text: str) -> List[float]:
@@ -347,6 +664,51 @@ def _extract_numeric_value(text: str) -> Optional[float]:
     return nums[-1]
 
 
+def _boolean_polarities(tokens: List[str]) -> Tuple[bool, bool, bool]:
+    """Return (has_positive, has_negative, has_other_negation) with local negation handling."""
+    positives = {"yes", "true", "safe", "correct"}
+    negatives = {"no", "false", "unsafe", "incorrect"}
+    negators = {
+        "not", "no", "never", "neither", "none", "cannot", "can't",
+        "isn't", "aren't", "wasn't", "weren't", "won't", "wouldn't",
+        "doesn't", "don't", "didn't", "non",
+    }
+    has_pos = False
+    has_neg = False
+    has_other_neg = False
+
+    for idx, tok in enumerate(tokens):
+        prev_negated = idx > 0 and (tokens[idx - 1] in negators or tokens[idx - 1].endswith("n't"))
+        if tok in positives:
+            if prev_negated:
+                has_neg = True
+            else:
+                has_pos = True
+        elif tok in negatives:
+            if prev_negated and tok != "no":
+                # Double negation like 'not unsafe' is ambiguous; flag both polarities.
+                has_pos = True
+                has_neg = True
+            else:
+                has_neg = True
+        elif tok in negators or tok.endswith("n't"):
+            has_other_neg = True
+    return has_pos, has_neg, has_other_neg
+
+
+_COMPETING_OPTION_GROUPS: Tuple[Tuple[str, ...], ...] = (
+    ("scratch", "crack", "dent", "pitting", "stain", "none"),
+    ("top left", "top right", "bottom left", "bottom right",
+     "upper left", "upper right", "lower left", "lower right"),
+    ("upper half", "lower half"),
+    ("defect a", "defect b"),
+)
+
+
+def _contains_whole_phrase(text: str, phrase: str) -> bool:
+    return bool(re.search(rf"(?<!\w){re.escape(phrase)}(?!\w)", text))
+
+
 def score_prediction(
     predicted_text: str,
     reference_answer: str,
@@ -357,8 +719,8 @@ def score_prediction(
 
     Guarantees:
     - Never accepts arbitrary substring containment (e.g. 'not safe' / 'safe' -> False).
-    - Never ignores negation words.
-    - Never accepts disjunctive/ambiguous multi-answers (e.g. 'Odie or Gore' / 'Odie' -> False).
+    - Never ignores negation, hedging, or contradictory polarity across booleans, numbers, or labels.
+    - Never accepts disjunctive/ambiguous multi-answers (e.g. 'Odie or Gore', 'top-left and top-right' -> False).
     - Compares complete parsed final answers.
     - Numbers use strict numerical parsing without prefix/substring confusion (e.g. 100 != 10, '10 or 100' -> False).
     - Numeric tolerance applied ONLY when explicitly requested in scoring_rule.
@@ -378,7 +740,7 @@ def score_prediction(
     if norm_pred == norm_ref:
         return True
 
-    # Check for disjunctions/alternatives: if prediction presents alternatives and reference does not, reject
+    # Check for disjunctions, speculation, or uncertainty
     if _has_disjunction_or_ambiguity(norm_pred) and not _has_disjunction_or_ambiguity(norm_ref):
         return False
 
@@ -386,35 +748,35 @@ def score_prediction(
     rule_kind = rule.get("kind", "")
     mode = rule.get("mode", "")
 
+    pred_tokens = re.findall(r"\b[\w']+\b", norm_pred)
+    ref_tokens = re.findall(r"\b[\w']+\b", norm_ref)
+
     # 2. Boolean Scoring
     boolean_values = {"yes", "no", "true", "false", "safe", "unsafe"}
     is_boolean_context = answer_type == "boolean" or norm_ref in boolean_values
 
     if is_boolean_context:
-        positives = {"yes", "true", "safe", "correct"}
-        negatives = {"no", "false", "unsafe", "incorrect", "not safe"}
+        pred_pos, pred_neg, pred_other_neg = _boolean_polarities(pred_tokens)
+        ref_pos, ref_neg, _ = _boolean_polarities(ref_tokens)
 
-        pred_tokens = re.findall(r"\b\w+\b", norm_pred)
-        pred_has_neg = _has_negation(pred_tokens) or any(t in negatives for t in pred_tokens)
-        ref_tokens = re.findall(r"\b\w+\b", norm_ref)
-        ref_has_neg = _has_negation(ref_tokens) or any(t in negatives for t in ref_tokens)
-
-        # Contradictory polarities must NEVER match
-        if pred_has_neg != ref_has_neg:
+        # Contradictory polarities (e.g. 'No, actually yes.' or 'whether yes or no') must fail
+        if (pred_pos and pred_neg) or (pred_pos and pred_other_neg):
             return False
 
-        # If both are negative
-        if ref_has_neg:
+        # Contradictory against reference polarity
+        if pred_neg != ref_neg or pred_pos != ref_pos:
+            return False
+
+        if ref_neg:
             if norm_ref in ("no", "false") and any(t in ("no", "false") for t in pred_tokens):
                 return True
             if norm_ref in ("unsafe", "not safe") and any(t in ("unsafe", "safe") for t in pred_tokens):
                 return True
             return norm_pred == norm_ref
 
-        # If both are positive
-        if norm_ref in ("yes", "true") and any(t in ("yes", "true") for t in pred_tokens) and not pred_has_neg:
+        if norm_ref in ("yes", "true") and any(t in ("yes", "true") for t in pred_tokens) and not pred_neg and not pred_other_neg:
             return True
-        if norm_ref == "safe" and "safe" in pred_tokens and not pred_has_neg:
+        if norm_ref == "safe" and "safe" in pred_tokens and not pred_neg and not pred_other_neg:
             return True
         return norm_pred == norm_ref
 
@@ -422,6 +784,9 @@ def score_prediction(
     is_numeric_context = (answer_type == "number") or (rule_kind == "numeric") or (mode == "tolerance")
 
     if is_numeric_context:
+        if _has_negation(pred_tokens) != _has_negation(ref_tokens):
+            return False
+
         ref_nums = _extract_all_numeric_values(norm_ref)
         pred_nums = _extract_all_numeric_values(norm_pred)
 
@@ -450,7 +815,6 @@ def score_prediction(
             else:
                 return abs(val_pred - val_ref) <= tol_float
         else:
-            # Exact numeric match
             return abs(val_pred - val_ref) < 1e-9
 
     # 4. Compound Answers (e.g., 'no; new value 180', 'yes; exceeds threshold by 12')
@@ -465,6 +829,10 @@ def score_prediction(
         for rp, pp in zip(ref_parts, pred_parts):
             if _has_disjunction_or_ambiguity(pp) and not _has_disjunction_or_ambiguity(rp):
                 return False
+            rp_tokens = re.findall(r"\b[\w']+\b", rp)
+            pp_tokens = re.findall(r"\b[\w']+\b", pp)
+            if _has_negation(pp_tokens) != _has_negation(rp_tokens):
+                return False
             rp_nums = _extract_all_numeric_values(rp)
             pp_nums = _extract_all_numeric_values(pp)
             if rp_nums and len(rp_nums) == 1:
@@ -478,43 +846,49 @@ def score_prediction(
         return True
 
     # 5. Categorical / Label / String Scoring
-    pred_tokens = re.findall(r"\b\w+\b", norm_pred)
-    ref_tokens = re.findall(r"\b\w+\b", norm_ref)
-
-    # Check for negation in prediction when reference does not have it
-    if _has_negation(pred_tokens) and not _has_negation(ref_tokens):
-        return False
-    if _has_negation(ref_tokens) and not _has_negation(pred_tokens):
+    if _has_negation(pred_tokens) != _has_negation(ref_tokens):
         return False
 
-    # Exact word match for single-token reference (e.g. 'Odie')
+    # Reject multi-answer conjunctions ('X and Y') unless 'and' is part of the reference
+    if "and" in pred_tokens and "and" not in ref_tokens:
+        return False
+
+    pred_spaced = re.sub(r"\s+", " ", norm_pred.replace("-", " ")).strip()
+    ref_spaced = re.sub(r"\s+", " ", norm_ref.replace("-", " ")).strip()
+
+    # Reject competing labels from the same domain option set
+    for group in _COMPETING_OPTION_GROUPS:
+        if any(_contains_whole_phrase(ref_spaced, opt) for opt in group):
+            present = [opt for opt in group if _contains_whole_phrase(pred_spaced, opt)]
+            if len(present) != 1 or present[0] != ref_spaced:
+                return False
+
+    # Spatial directional exclusivity
+    for a, b in (("upper", "lower"), ("top", "bottom"), ("left", "right")):
+        if _contains_whole_phrase(ref_spaced, a) and _contains_whole_phrase(pred_spaced, b):
+            return False
+        if _contains_whole_phrase(ref_spaced, b) and _contains_whole_phrase(pred_spaced, a):
+            return False
+
+    # Exact word match for single-token reference (e.g. 'Odie', 'scratch')
     if len(ref_tokens) == 1:
         single_ref = ref_tokens[0]
         if single_ref not in pred_tokens:
             return False
-        # Filter out common filler/stop words to inspect substantive words
         filler_words = {
             "the", "a", "an", "is", "are", "was", "were", "answer", "final",
-            "label", "category", "bar", "mark", "column", "row", "item",
-            "value", "displayed", "selected", "it", "to", "be", "this", "that"
+            "definitely", "label", "category", "bar", "mark", "column", "row",
+            "item", "value", "displayed", "selected", "it", "to", "be", "this",
+            "that", "defect", "surface", "type",
         }
         substantive = [t for t in pred_tokens if t not in filler_words and not t.isdigit()]
-        # If model gave multiple competing substantive words (e.g. 'Odie Gore', 'Odie or Gore')
         if len(substantive) > 1 and set(substantive) != {single_ref}:
             return False
         return True
 
-    # Multi-token string (e.g. 'upper half')
-    if norm_ref in norm_pred:
-        match_idx = norm_pred.find(norm_ref)
-        preceding = norm_pred[:match_idx].strip().split()
-        if preceding and _has_negation(preceding):
-            return False
-        if "upper" in norm_ref and "lower" in norm_pred:
-            return False
-        if "lower" in norm_ref and "upper" in norm_pred:
-            return False
-        if len(norm_pred) <= len(norm_ref) + 30:
+    # Multi-token string (e.g. 'upper half', 'top-left', 'Defect A')
+    if _contains_whole_phrase(pred_spaced, ref_spaced):
+        if len(pred_spaced) <= len(ref_spaced) + 30:
             return True
 
     return False

@@ -34,12 +34,17 @@ These clone commands apply to absent/empty research directories; preserve existi
 
 Do **not** clone massive research datasets or download model weights for the first hackathon demo. MMAD is a methodology reference and no dataset download is required.
 
-## 2. Initialize from the existing app
+## 2. Clean Git Clone & Installation
 
-1. Extract `Visual_Task_Factory(2).zip` into a working directory; back it up/commit baseline.
-2. Place this new `docs/` folder into the working app, preserving an archived copy of the old `docs/` and `FINAL_VERIFICATION_REPORT.md`.
-3. Work on a new Git branch (`feature/visiproof-migration`).
-4. Confirm old app starts/tests before changing dependencies; report failures without claiming success.
+Clone the repository and install dependencies directly from the repository root:
+
+```powershell
+git clone https://github.com/8ernity/VisiProof.git
+cd VisiProof
+copy .env.example .env
+```
+
+> Configure a strong random `REVIEWER_API_KEY` in `.env` (16+ characters required when `APP_ENV=production`). Keep `OPENROUTER_API_KEY`, `OPENAI_API_KEY`, and `GROQ_API_KEY` empty until live inference is explicitly authorized.
 
 ### Windows PowerShell backend
 

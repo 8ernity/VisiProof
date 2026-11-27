@@ -14,7 +14,7 @@ import hashlib
 import logging
 import random
 from pathlib import Path
-from typing import Any, Dict, List, Optional, Tuple
+from typing import List, Optional, Tuple
 
 import matplotlib
 matplotlib.use("Agg")  # Headless rendering
@@ -27,7 +27,7 @@ from ..schemas import AnswerKeyRecord, TaskRecord, ValidationCheck, ValidationRe
 logging.getLogger("matplotlib").setLevel(logging.WARNING)
 
 PROJECT_ROOT = Path(__file__).resolve().parent.parent.parent.parent
-DEFAULT_DATA_CSV = PROJECT_ROOT / "research" / "code-based-synthetic" / "data" / "covid-19-dataset" / "country_wise_latest.csv"
+DEFAULT_DATA_CSV = Path(__file__).resolve().parent / "vendor" / "country_wise_latest.csv"
 
 _CHART_COLORS = [
     "#4C72B0", "#55A868", "#C44E52", "#8172B3", "#CCB974",

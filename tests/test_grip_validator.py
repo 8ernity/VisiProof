@@ -4,7 +4,7 @@ from fractions import Fraction
 from pathlib import Path
 from PIL import Image
 from packages.benchmark.adapters.grip_validator import GripValidationAdapter
-from research.grip.Dataset.gauge_reading_dataset_3000.generate_gauge_reading_dataset import make_scene, render as render_gauge
+from packages.benchmark.adapters.vendor.generate_gauge_reading_dataset import make_scene, render as render_gauge
 
 
 def test_validator_accepts_valid_scene(tmp_path):

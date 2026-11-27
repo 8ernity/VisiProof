@@ -11,11 +11,11 @@ This policy covers the migrated **benchmark application**, not an industrial con
 ## Hard rules
 
 1. No unrestricted execution of generated Python, model output, or user-uploaded code.
-2. No default reviewer key in shipped development or production UI; strong secret supplied from environment.
+2. No default reviewer key in shipped development or production UI; strong secret supplied from environment. Reviewer and API override credentials stay strictly in React memory (`useState`), never written to `sessionStorage` or `localStorage`.
 3. No credentials in query strings, browser bundle, screenshots, public links, filenames or logs.
 4. No publicly accessible raw `private/` directory; restrict mask/answer retrieval to authorized routes.
-5. Authentication and rate/budget limits on operations that can spend provider API credits.
-6. Restrict file path resolution to run root; validate IDs, symlinks, extensions and archive entries.
+5. Authentication and rate/budget limits on operations that can spend provider API credits (`MAX_CONCURRENT_LIVE_EVALUATIONS`, `MAX_LIVE_REQUESTS_PER_WINDOW`, `MAX_LIVE_TOKENS_BUDGET`) or exhaust generation compute (`MAX_CONCURRENT_GENERATION_JOBS`, `GENERATION_TIMEOUT_SECONDS`, `MAX_DISK_RUNS`, `MAX_STORAGE_BYTES`).
+6. Restrict file path resolution to run root; validate IDs strictly, disallow directory creation on read-only lookups (`get_run_dir(..., create=False)`), and verify archive bounds/entries.
 7. Limit image pixel dimensions, upload bytes, batch count, disk usage and concurrency.
 8. Use locked dependencies and review third-party source/licenses before vendoring.
 9. Report model errors separately from incorrect answers and avoid misleading metrics.

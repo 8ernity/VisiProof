@@ -1,0 +1,84 @@
+name: VisiProof AI CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+    branches: [main]
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  backend-checks:
+    name: Backend Verification (Python)
+    runs-on: ubuntu-latest
+    env:
+      APP_ENV: test
+      REVIEWER_API_KEY: ci-strong-reviewer-secret-key-2026
+      OPENROUTER_API_KEY: ""
+      OPENAI_API_KEY: ""
+      GROQ_API_KEY: ""
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Set up Python 3.11
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+          cache: pip
+          cache-dependency-path: requirements.lock.txt
+
+      - name: Install locked Python dependencies
+        run: |
+          python -m pip install --upgrade pip
+          pip install -r requirements.lock.txt
+          python -m pip check
+
+      - name: Verify no committed secrets or runtime artifacts
+        run: |
+          ! git ls-files | grep -E '(^data/.*\.db$|^\.env$|scratch_)'
+          ! git grep -nE '(sk-or-v1-[A-Za-z0-9]{20,}|sk-proj-[A-Za-z0-9_-]{20,}|gsk_[A-Za-z0-9]{20,}|AIzaSy[A-Za-z0-9_-]{20,}|vtf-reviewer-secret-key-2026|REVIEWER_DEV_KEY_2026)' -- ':!tests/*' ':!docs/*' ':!.github/*' ':!services/api/config.py' ':!services/api/dependencies.py'
+
+      - name: Compile Python sources
+        run: python -m compileall -q packages services tests scripts
+
+      - name: Run full mocked backend & security test suite
+        run: pytest tests/ -q --tb=short
+
+  frontend-checks:
+    name: Frontend Verification (Next.js)
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: apps/web
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Set up Node.js 20
+        uses: actions/setup-node@v4
+        with:
+          node-version: "20"
+          cache: npm
+          cache-dependency-path: apps/web/package-lock.json
+
+      - name: Install dependencies cleanly
+        run: npm ci
+
+      - name: Run frontend correctness & export-security tests
+        run: npm test
+
+      - name: TypeScript typecheck
+        run: npx tsc --noEmit
+
+      - name: Production Next.js build
+        run: npm run build
+
+      - name: Dependency audit (high/critical)
+        run: npm audit --audit-level=high

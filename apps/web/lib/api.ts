@@ -78,7 +78,7 @@ type JournalStorage = Pick<Storage, "getItem" | "setItem">;
 
 // Copy only execution intent. Credentials must never enter the recovery journal.
 function evaluationIntent(input: EvaluationIntent): EvaluationIntent {
-  if (!input || !["mock", "openrouter", "openai", "groq"].includes(input.provider) || typeof input.model_id !== "string" || !input.model_id) throw new Error("Invalid saved evaluation request.");
+  if (!input || !["mock", "openrouter", "openai", "groq", "gemini"].includes(input.provider) || typeof input.model_id !== "string" || !input.model_id) throw new Error("Invalid saved evaluation request.");
   const result: EvaluationIntent = { model_id: input.model_id, provider: input.provider };
   if (input.sample_size !== undefined) {
     if (!Number.isInteger(input.sample_size) || input.sample_size < 1 || input.sample_size > 100) throw new Error("Invalid saved evaluation sample size.");
@@ -242,6 +242,17 @@ export interface EvaluationSummary {
   provider_id?: string;
   evaluation_mode?: "simulated" | "live" | "unverified";
   client_request_id?: string | null;
+  provenance?: {
+    task_set_sha256?: string;
+    sampling?: {
+      sampling_method?: string;
+      balance_note?: string;
+      distinct_images_selected?: number;
+      selected_count?: number;
+      fully_balanced?: boolean;
+    };
+    [key: string]: any;
+  };
   checkpoint_version?: number;
   checkpoint_counts?: { pending: number; in_flight: number; completed: number; uncertain: number } | null;
   retryable_failed?: number;

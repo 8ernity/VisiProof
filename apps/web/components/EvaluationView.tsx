@@ -49,7 +49,7 @@ interface EvaluationViewProps {
 interface ModelOption {
   id: string;
   name: string;
-  provider: "mock" | "openrouter" | "openai" | "groq";
+  provider: "mock" | "openrouter" | "openai" | "groq" | "gemini";
   description: string;
   badge: string;
   tagline: string;
@@ -69,7 +69,7 @@ const AVAILABLE_MODELS: ModelOption[] = [
     id: "qwen/qwen3.8-27b",
     name: "Qwen 3.8 27B",
     provider: "groq",
-    description: "Vision evaluation through Groq. Free plan limits apply on a Free account; paid accounts are billed. Requires reviewer authorization and a server-configured Groq key.",
+    description: "Vision evaluation through Groq. Enter your Groq API key below, or use a server-configured Groq key with reviewer authorization. Free-plan limits apply on Free accounts.",
     badge: "Groq",
     tagline: "Live provider",
   },
@@ -82,12 +82,76 @@ const AVAILABLE_MODELS: ModelOption[] = [
     tagline: "Offline Simulator",
   },
   {
+    id: "gemini-3.8-flash",
+    name: "Gemini 3.8 Flash (Direct)",
+    provider: "gemini",
+    description: "Current mainstream Google Gemini Flash model via Google AI Studio (supports free AI Studio AQ./AIza keys).",
+    badge: "Google Gemini",
+    tagline: "Free API key",
+  },
+  {
+    id: "gemini-3.5-flash-lite",
+    name: "Gemini 3.5 Flash-Lite (Direct)",
+    provider: "gemini",
+    description: "Lightweight high-throughput Google Gemini Flash-Lite model via Google AI Studio (supports free AQ./AIza keys).",
+    badge: "Google Gemini",
+    tagline: "Free API key",
+  },
+  {
+    id: "gemini-4-hydrogen",
+    name: "Gemini 4 Hydrogen (Direct)",
+    provider: "gemini",
+    description: "Current-generation Google Gemini reasoning & vision model via Google AI Studio (supports AQ./AIza keys).",
+    badge: "Google Gemini",
+    tagline: "AI Studio API key",
+  },
+  {
     id: "google/gemini-2.5-flash",
     name: "Gemini 2.5 Flash",
     provider: "openrouter",
     description: "Live evaluation through OpenRouter. Requires an OpenRouter override or authorized server credentials.",
     badge: "OpenRouter",
     tagline: "Live provider",
+  },
+  {
+    id: "google/gemini-2.5-pro",
+    name: "Gemini 2.5 Pro",
+    provider: "openrouter",
+    description: "Gemini 2.5 Pro multimodal reasoning through OpenRouter. Requires an OpenRouter override or authorized server credentials.",
+    badge: "OpenRouter",
+    tagline: "Live provider",
+  },
+  {
+    id: "qwen/qwen2.5-vl-72b-instruct",
+    name: "Qwen 2.5 VL 72B",
+    provider: "openrouter",
+    description: "Qwen 2.5 VL 72B vision-language model through OpenRouter. Requires an OpenRouter override or authorized server credentials.",
+    badge: "OpenRouter",
+    tagline: "Live provider",
+  },
+  {
+    id: "meta-llama/llama-4-maverick",
+    name: "Llama 4 Maverick",
+    provider: "openrouter",
+    description: "Meta Llama 4 Maverick multimodal model through OpenRouter. Requires an OpenRouter override or authorized server credentials.",
+    badge: "OpenRouter",
+    tagline: "Live provider",
+  },
+  {
+    id: "google/gemma-4-31b-it:free",
+    name: "Gemma 4 31B (:free)",
+    provider: "openrouter",
+    description: "Open-weights Gemma 4 31B vision model on OpenRouter free tier (rate-limited; requires OpenRouter key).",
+    badge: "OpenRouter Free",
+    tagline: "Free tier",
+  },
+  {
+    id: "nvidia/nemotron-3.5-super-vl:free",
+    name: "Nemotron 3.5 Super VL (:free)",
+    provider: "openrouter",
+    description: "NVIDIA Nemotron 3.5 Super VL reasoning model on OpenRouter free tier (rate-limited; requires OpenRouter key).",
+    badge: "OpenRouter Free",
+    tagline: "Free tier",
   },
   {
     id: "gpt-6-luna",
@@ -129,12 +193,16 @@ export default function EvaluationView({
   const [recoveryRequests, setRecoveryRequests] = useState<StoredEvaluationRequest[]>([]);
   const [checkpointAction, setCheckpointAction] = useState<CheckpointAction | null>(null);
   const [duplicateChargeAcknowledged, setDuplicateChargeAcknowledged] = useState(false);
+  const [groqApiKey, setGroqApiKey] = useState<string>("");
+  const [customModelId, setCustomModelId] = useState<string>("");
+  const [geminiApiKey, setGeminiApiKey] = useState<string>("");
   const historyVersion = useRef(0);
   const activeRun = useRef(selectedRunId);
   const requestInFlight = useRef(false);
   const retryDialogRef = useRef<HTMLDialogElement>(null);
   const retryTriggerRef = useRef<HTMLButtonElement | null>(null);
   const selectedModel = AVAILABLE_MODELS.find(model => model.id === selectedModelId);
+  const effectiveModelId = ((selectedModel?.provider !== "mock" ? customModelId : "") || "").trim() || selectedModel?.id || "";
 
   useEffect(() => {
     if (!isRunning) return;
@@ -200,14 +268,30 @@ export default function EvaluationView({
     catch { setEvalError("The recovery journal could not be read. No request is executed automatically. Restore browser session storage before starting another evaluation."); }
   }, [selectedRunId]);
 
+  const groqKey = (groqApiKey || "").trim();
+  const geminiKey = (geminiApiKey || "").trim();
   const authorizationError = (provider: ModelOption["provider"]) => {
-    if (provider === "groq" && !reviewerKey) return "Groq requires reviewer authorization and a server-configured Groq key. The OpenRouter override cannot be used for Groq.";
-    if (provider === "openai" && !reviewerKey) return "Direct OpenAI requires reviewer authorization and a server-configured OpenAI key. The OpenRouter override cannot be used for OpenAI.";
-    if (provider === "openrouter" && !localApiKey && !reviewerKey) return "OpenRouter requires an OpenRouter API key override or reviewer authorization for server credentials.";
+    if (provider === "groq" && !groqKey && !reviewerKey) {
+      return "Groq requires reviewer authorization and a server-configured Groq key, or your own Groq API key below. The OpenRouter override cannot be used for Groq.";
+    }
+    if (provider === "gemini" && !geminiKey && !reviewerKey) {
+      return "Google Gemini requires a Gemini API key below or reviewer authorization for a server-configured GEMINI_API_KEY.";
+    }
+    if (provider === "openai" && !reviewerKey) {
+      return "Direct OpenAI requires reviewer authorization and a server-configured OpenAI key. The OpenRouter override cannot be used for OpenAI. Set OPENAI_API_KEY in .env (server) and enter REVIEWER_API_KEY in the top-right Reviewer Key button or Settings.";
+    }
+    if (provider === "openrouter" && !localApiKey && !reviewerKey) {
+      return "OpenRouter requires an OpenRouter API key override above or reviewer authorization for server credentials.";
+    }
     return null;
   };
 
-  const providerCredentials = (provider: string) => provider === "openrouter" && localApiKey ? { api_key: localApiKey } : {};
+  const providerCredentials = (provider: string) => {
+    if (provider === "openrouter" && localApiKey) return { api_key: localApiKey };
+    if (provider === "groq" && groqKey) return { api_key: groqKey };
+    if (provider === "gemini" && geminiKey) return { api_key: geminiKey };
+    return {};
+  };
   const failedRetryCount = (evaluation: EvaluationSummary) => evaluation.retryable_failed ?? evaluation.failed_requests;
   const cancelConfirmation = () => {
     setRetryTarget(null);
@@ -236,7 +320,8 @@ export default function EvaluationView({
       setEvalError(error);
       return;
     }
-    const request = { runId: selectedRunId, model: selectedModel, sampleSize };
+    const effectiveModel = { ...selectedModel, id: effectiveModelId };
+    const request = { runId: selectedRunId, model: effectiveModel, sampleSize };
     if (selectedModel.provider !== "mock") {
       retryTriggerRef.current = e.currentTarget?.querySelector<HTMLButtonElement>('button[type="submit"]') ?? null;
       setRetryTarget(null);
@@ -282,7 +367,7 @@ export default function EvaluationView({
   };
 
   const handleRetry = async () => {
-    if (!retryTarget || retryTarget.run_id !== selectedRunId || retryTarget.run_id !== activeRun.current || isRunning || requestInFlight.current || !["mock", "openrouter", "openai", "groq"].includes(retryTarget.provider_id || "")) return;
+    if (!retryTarget || retryTarget.run_id !== selectedRunId || retryTarget.run_id !== activeRun.current || isRunning || requestInFlight.current || !["mock", "openrouter", "openai", "groq", "gemini"].includes(retryTarget.provider_id || "")) return;
     const error = authorizationError(retryTarget.provider_id as ModelOption["provider"]);
     if (error) {
       setEvalError(error);
@@ -351,7 +436,7 @@ export default function EvaluationView({
     if (!action || requestInFlight.current || isRunning) return;
     const runId = action.kind === "recover" ? action.request.run_id : action.evaluation.run_id;
     const provider = action.kind === "recover" ? action.request.payload.provider : action.evaluation.provider_id;
-    if (runId !== selectedRunId || runId !== activeRun.current || !["mock", "openrouter", "openai", "groq"].includes(provider || "")) return;
+    if (runId !== selectedRunId || runId !== activeRun.current || !["mock", "openrouter", "openai", "groq", "gemini"].includes(provider || "")) return;
     const requiresAcknowledgment = action.kind === "uncertain" || (action.kind === "recover" && !!action.request.payload.retry_uncertain_from);
     if (requiresAcknowledgment && !duplicateChargeAcknowledged) return;
     const error = authorizationError(provider as ModelOption["provider"]);
@@ -468,7 +553,11 @@ export default function EvaluationView({
                 key={model.id}
                 type="button"
                 aria-pressed={isSelected}
-                onClick={() => setSelectedModelId(model.id)}
+                onClick={() => {
+                  setSelectedModelId(model.id);
+                  setCustomModelId("");
+                  setEvalError(null);
+                }}
                 className={`bento-inner p-4 text-left cursor-pointer hover-lift space-y-3 transition-all ${
                   isSelected
                     ? "border-[#16161A] dark:border-white ring-2 ring-[#16161A]/10 dark:ring-white/10 bg-white dark:bg-[#1E1E2C]"
@@ -560,30 +649,106 @@ export default function EvaluationView({
             </div>
           </div>
 
-          {/* Masked API Key Pill Input */}
+          {/* Provider Credentials Guidance / OpenRouter Override Input */}
           <div className="md:col-span-6 space-y-1.5">
+            {selectedModel?.provider === "openrouter" ? (
+              <>
+                <label className="text-xs font-semibold text-zinc-700 dark:text-zinc-300 flex items-center justify-between">
+                  <span>OpenRouter API Key (Optional Override)</span>
+                  <span className="text-[10px] font-mono text-zinc-400">sk-or-v1-...</span>
+                </label>
+                <input
+                  type="password"
+                  placeholder="Enter sk-or-v1-... (or leave blank to use authorized server key)"
+                  value={localApiKey}
+                  onChange={(e) => setLocalApiKey(e.target.value)}
+                  className="bento-input w-full px-4 py-2 text-xs font-mono"
+                />
+              </>
+            ) : selectedModel?.provider === "groq" ? (
+              <>
+                <label className="text-xs font-semibold text-zinc-700 dark:text-zinc-300 flex items-center justify-between">
+                  <span>Groq API Key (Optional Override)</span>
+                  <span className="text-[10px] font-mono text-zinc-400">gsk_...</span>
+                </label>
+                <input
+                  type="password"
+                  placeholder="Enter gsk_... (or leave blank to use authorized server key)"
+                  value={groqApiKey || ""}
+                  onChange={(e) => setGroqApiKey(e.target.value)}
+                  className="bento-input w-full px-4 py-2 text-xs font-mono"
+                />
+              </>
+            ) : selectedModel?.provider === "gemini" ? (
+              <>
+                <label className="text-xs font-semibold text-zinc-700 dark:text-zinc-300 flex items-center justify-between">
+                  <span>Google Gemini API Key (Optional Override)</span>
+                  <span className="text-[10px] font-mono text-zinc-400">AIza... or AQ....</span>
+                </label>
+                <input
+                  type="password"
+                  placeholder="Enter AQ.... or AIza... Google AI Studio key"
+                  value={geminiApiKey || ""}
+                  onChange={(e) => setGeminiApiKey(e.target.value)}
+                  className="bento-input w-full px-4 py-2 text-xs font-mono"
+                />
+              </>
+            ) : selectedModel?.provider === "mock" ? (
+              <div className="bento-inner px-4 py-2.5 text-xs text-[#6E6E7A] dark:text-[#A1A1B3]">
+                <span className="font-semibold text-[#16161A] dark:text-zinc-100">Offline Simulator:</span>{" "}
+                No API key or reviewer authorization required.
+              </div>
+            ) : (
+              <div className="bento-inner px-4 py-2.5 text-xs space-y-1">
+                <div className="flex items-center justify-between gap-2">
+                  <span className="font-semibold text-[#16161A] dark:text-zinc-100">
+                    OpenAI Server Key + Reviewer Auth
+                  </span>
+                  <span
+                    className={`font-mono text-[10px] font-bold px-2 py-0.5 rounded-md border ${
+                      reviewerKey
+                        ? "bg-[#ECFDF5] dark:bg-emerald-950/40 text-[#065F46] dark:text-emerald-300 border-[#A7F3D0] dark:border-emerald-600/30"
+                        : "bg-amber-50 dark:bg-amber-950/40 text-amber-800 dark:text-amber-300 border-amber-200 dark:border-amber-800"
+                    }`}
+                  >
+                    {reviewerKey ? "Reviewer Key Set" : "Reviewer Key Needed"}
+                  </span>
+                </div>
+                <p className="text-[11px] text-[#6E6E7A] dark:text-[#A1A1B3] leading-relaxed">
+                  Put <code className="font-mono text-[10px]">OPENAI_API_KEY</code> in{" "}
+                  <code className="font-mono text-[10px]">.env</code> (backend), then enter{" "}
+                  <code className="font-mono text-[10px]">REVIEWER_API_KEY</code> via the header{" "}
+                  <span className="font-semibold">Reviewer Key</span> button or <span className="font-semibold">Settings</span>.
+                </p>
+              </div>
+            )}
+          </div>
+        </div>
+        {selectedModel && selectedModel.provider !== "mock" && (
+          <div className="space-y-1.5">
             <label className="text-xs font-semibold text-zinc-700 dark:text-zinc-300 flex items-center justify-between">
-              <span>OpenRouter API Key (Optional Override)</span>
-              <span className="text-[10px] font-mono text-zinc-400">sk-or-v1-...</span>
+              <span>Custom Model ID (Optional Override)</span>
+              <span className="text-[10px] font-mono text-zinc-400">Active: {effectiveModelId}</span>
             </label>
             <input
-              type="password"
-              placeholder="OpenRouter only; blank uses authorized server key"
-              value={localApiKey}
-              disabled={selectedModel?.provider !== "openrouter"}
-              onChange={(e) => setLocalApiKey(e.target.value)}
+              type="text"
+              placeholder={`Optional custom ${selectedModel.badge} model ID (default: ${selectedModel.id})`}
+              value={customModelId || ""}
+              onChange={(e) => setCustomModelId(e.target.value)}
               className="bento-input w-full px-4 py-2 text-xs font-mono"
             />
           </div>
-        </div>
+        )}
         <p className="text-[11px] text-[#6E6E7A] dark:text-[#A1A1B3]">
           {selectedModel?.provider === "groq"
-            ? "Groq uses its own server key and reviewer authorization. Confirm your account is on the Free plan for free testing; paid-plan usage is billed. Your OpenRouter override is never sent to Groq."
-            : selectedModel?.provider === "openai"
-            ? "Direct OpenAI uses only the server's OpenAI key and requires reviewer authorization. Your OpenRouter override is never sent to OpenAI."
-            : selectedModel?.provider === "openrouter"
-              ? "OpenRouter uses your session override, or its server key with reviewer authorization. Provider charges may apply."
-              : "The mock evaluator runs locally without provider credentials or charges."}
+            ? "Groq uses the Groq key entered above, or its server key with reviewer authorization. Confirm your account is on the Free plan for free testing; paid-plan usage is billed. Your OpenRouter override is never sent to Groq."
+            : selectedModel?.provider === "gemini"
+              ? "Google Gemini uses the AI Studio key entered above, or server GEMINI_API_KEY with reviewer authorization. Free-tier rate limits apply on free Google AI Studio keys."
+              : selectedModel?.provider === "openai"
+                ? "Direct OpenAI uses only the server's OpenAI key and requires reviewer authorization. Your OpenRouter override is never sent to OpenAI."
+                : selectedModel?.provider === "openrouter"
+                  ? "OpenRouter uses your session override, or its server key with reviewer authorization. Reasoning models may spend tokens thinking before emitting output."
+                  : "The mock evaluator runs locally without provider credentials or charges."}
         </p>
 
         {maxAvailableTasks === 0 && <p className="text-xs text-amber-800 dark:text-amber-300" role="status">This run has no accepted tasks. Inspect its rejected tasks or generate another run before evaluating.</p>}
@@ -706,7 +871,7 @@ export default function EvaluationView({
                         <span>Insights</span>
                         <ChevronRight className="w-3 h-3" />
                       </button>
-                      {failedRetryCount(ev) > 0 && ["mock", "openrouter", "openai", "groq"].includes(ev.provider_id || "") && <button
+                      {failedRetryCount(ev) > 0 && ["mock", "openrouter", "openai", "groq", "gemini"].includes(ev.provider_id || "") && <button
                         type="button" disabled={isRunning || ev.execution?.lease_active} className="btn-pill-light text-[11px] py-1 px-3 mt-1 disabled:opacity-50"
                         onClick={(event) => { retryTriggerRef.current = event.currentTarget; cancelConfirmation(); setRetryTarget(ev); }}>
                         Retry {failedRetryCount(ev)} failed requests

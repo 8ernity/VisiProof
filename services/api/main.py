@@ -31,13 +31,8 @@ app = FastAPI(
     lifespan=lifespan,
 )
 
-# CORS configuration allowing local development origins
-allowed_origins = [
-    "http://localhost:3000",
-    "http://127.0.0.1:3000",
-    "http://localhost:8000",
-    "http://127.0.0.1:8000",
-]
+# CORS configuration allowing configured local and deployed origins
+allowed_origins = settings.cors_origins()
 
 app.add_middleware(
     CORSMiddleware,

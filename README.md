@@ -1,8 +1,8 @@
-# VisiProof AI — Team Development Starter Project
+# VisiProof AI — Manufacturing Visual Reasoning Benchmark Platform
 > **Innodata Hackathon — Track 2: Visual Task Factory**
-> Modular Team Starter Architecture for 3-Member Collaborative Engineering
+> Synthetic Defect Generation, Pixel-Verified Ground Truth, and Trustworthy Multimodal AI Evaluation
 
-VisiProof AI is an end-to-end benchmark factory and evaluation platform for synthetic visual intelligence in manufacturing quality inspection and visual reasoning.
+VisiProof AI is an end-to-end visual reasoning benchmark factory and evaluation platform focused on **synthetic manufacturing surface quality inspection**, alongside preserved legacy scientific chart and analog gauge capabilities.
 
 Groq vision testing is integrated using `GROQ_API_KEY` and Qwen 3.8 27B. Free testing requires a Groq Free-plan account; paid plans may charge. See [the executed Groq tests and regression evidence](docs/groq_free_test_report.md).
 
@@ -12,10 +12,12 @@ Current MVP verification (2026-11-24, `Talukdar`): [report](docs/mvp_verificatio
 
 Durable evaluation recovery: [design and state transitions](docs/durable_checkpoint_design.md), [verification evidence](docs/durable_checkpoint_report.md), and [API contract](docs/API.md). Completed task results survive interruption. Pending work requires explicit resume; uncertain requests require a separate acknowledged retry because the provider may already have processed them. Keep the same client request ID after a lost response; the browser saves credential-free intent in session storage before submission. No real model evaluation is authorized by this implementation.
 
-To support parallel hackathon collaboration across our three team members, the repository is partitioned into clear ownership domains:
-- **Member 1 (Core Platform & AI Evaluation):** Preserved & Operational backend, SQLite database, run orchestration, dataset exports, and multimodal model evaluators.
-- **Member 2 (Computer Vision & Benchmark Engineering):** Implemented CPU defect synthesis, four surfaces, five question categories across L1–L5, independent validation and adapters. See [verification evidence](FINAL_VERIFICATION_REPORT.md).
-- **Member 3 (Frontend & Data Visualization):** Complete & Operational (All 6 SaaS views, Reviewer Drawer, Theme System & Charts — Next.js 15 build passing).
+To support collaborative hackathon engineering, three team tracks contributed across these domains:
+- **Member 1 (Core Platform & AI Evaluation):** FastAPI backend, resource/quota guards, SQLite persistence with indexed pagination, run orchestration, streaming file-backed dataset exports, typed scoring, durable evaluation checkpointing & recovery, and multimodal provider integrations.
+- **Member 2 (Computer Vision & Benchmark Engineering):** CPU procedural defect synthesis across four surface materials and five defect classes (`scratch`, `crack`, `dent`, `pitting`, `stain`, plus clean controls), exact binary/instance masks, L1–L5 visual reasoning questions across five categories, independent ground-truth validation, and final rendered-image verification.
+- **Member 3 (Frontend & Data Visualization):** Complete Next.js 15 / React 19 SaaS workspace across all views (Dashboard, Generate Dataset, Dataset Explorer, Reviewer Drawer, Model Evaluation, Results & Analysis, Settings), dark/light theme system, and browser-enforced live/simulated provenance and confirmation workflows.
+
+Historical verification logs remain preserved in [FINAL_VERIFICATION_REPORT.md](FINAL_VERIFICATION_REPORT.md), [docs/durable_checkpoint_report.md](docs/durable_checkpoint_report.md), and [docs/groq_free_test_report.md](docs/groq_free_test_report.md). See [VISIPROOF_FINAL_REFINEMENT_REPORT.md](VISIPROOF_FINAL_REFINEMENT_REPORT.md) for the latest hardening & verification evidence.
 
 ---
 

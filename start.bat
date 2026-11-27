@@ -34,7 +34,7 @@ if errorlevel 1 (
 
 :: 3. Verify Python dependencies
 echo [*] Checking Python core dependencies...
-"%PYTHON_EXE%" -c "import fastapi, uvicorn, pydantic, matplotlib, PIL, pyarrow" >nul 2>&1
+"%PYTHON_EXE%" -c "import fastapi, uvicorn, pydantic, matplotlib, PIL, pyarrow, trace_tasks" >nul 2>&1
 if errorlevel 1 (
     echo [*] Installing required Python dependencies from requirements.txt...
     "%PYTHON_EXE%" -m pip install -r requirements.txt
@@ -53,7 +53,10 @@ if not exist "apps\web\node_modules" (
     popd
 )
 
-:: 5. Ensure data storage directory exists and generate unique reviewer key if not set
+:: 5. Ensure data storage directory exists and load or generate reviewer key
+if "%REVIEWER_API_KEY%"=="" if exist ".env" (
+    for /f "delims=" %%i in ('"%PYTHON_EXE%" -c "from dotenv import dotenv_values; print((dotenv_values('.env').get('REVIEWER_API_KEY') or '').strip())"') do set "REVIEWER_API_KEY=%%i"
+)
 if "%REVIEWER_API_KEY%"=="" (
     for /f "delims=" %%i in ('"%PYTHON_EXE%" -c "import secrets; print(secrets.token_urlsafe(24))"') do set "REVIEWER_API_KEY=%%i"
 )
@@ -86,10 +89,14 @@ echo [*] Checking Web Dashboard on http://localhost:3000 ...
 "%PYTHON_EXE%" -c "import socket; s = socket.socket(); s.settimeout(1); res = s.connect_ex(('127.0.0.1', 3000)); s.close(); exit(0 if res == 0 else 1)"
 if errorlevel 1 (
     set "NODE_OPTIONS=--max-old-space-size=4096"
-    if not exist "apps\web\.next" (
+    if not exist "apps\web\.next\BUILD_ID" (
         echo   -^> Building Web Dashboard production bundle...
         pushd apps\web
         call npm run build
+        if errorlevel 1 (
+            popd
+            goto :failed
+        )
         popd
     )
     echo   -^> Launching Visual Task Factory Web Dashboard...

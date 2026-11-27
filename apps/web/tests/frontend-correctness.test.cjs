@@ -503,7 +503,20 @@ test('evaluation offers mock, Groq vision, OpenRouter Gemini and direct OpenAI w
   const fixture = evaluationFixture('mock_vision_v1');
   const tree = fixture.render();
   const choices = [];
-  for (const id of ['mock_vision_v1', 'google/gemini-2.5-flash', 'gpt-6-luna', 'qwen/qwen3.8-27b']) {
+  for (const id of [
+    'mock_vision_v1',
+    'google/gemini-2.5-flash',
+    'gpt-6-luna',
+    'qwen/qwen3.8-27b',
+    'google/gemini-2.5-pro',
+    'qwen/qwen2.5-vl-72b-instruct',
+    'meta-llama/llama-4-maverick',
+    'google/gemma-4-31b-it:free',
+    'nvidia/nemotron-3.5-super-vl:free',
+    'gemini-3.8-flash',
+    'gemini-3.5-flash-lite',
+    'gemini-4-hydrogen',
+  ]) {
     const option = findNode(tree, node => node.type === 'button' && node.props['aria-pressed'] !== undefined && renderToStaticMarkup(node).includes(id));
     assert.ok(option, id);
     choices.push(option);
@@ -511,7 +524,7 @@ test('evaluation offers mock, Groq vision, OpenRouter Gemini and direct OpenAI w
   choices[2].props.onClick();
   assert.equal(fixture.state[0], 'gpt-6-luna');
   const html = renderToStaticMarkup(tree);
-  assert.match(html, /4 evaluation options/);
+  assert.match(html, /12 evaluation options/);
   assert.doesNotMatch(html, /Models Ready|GPT-4o|Claude|SOTA|Frontier Vision|gemini-pro-1\.5/);
 });
 
@@ -992,4 +1005,112 @@ test('a lost uncertain-child response restores its charge acknowledgment require
   await confirm.props.onClick();
   assert.equal(calls, 0);
   assert.match(renderToStaticMarkup(findNode(tree, node => node.type === 'dialog')), /duplicate provider charges/);
+});
+
+test('results comparison warns when live evaluations used different task sets', () => {
+  const baseLive = {
+    ...evaluation,
+    is_mock: false,
+    provider_id: 'groq',
+    evaluation_mode: 'live',
+    model_id: 'qwen/qwen3.8-27b',
+    provenance: { task_set_sha256: 'a'.repeat(64) },
+  };
+  const secondLive = {
+    ...baseLive,
+    evaluation_id: 'eval_two',
+    model_id: 'google/gemini-2.5-flash',
+    provider_id: 'openrouter',
+    provenance: { task_set_sha256: 'b'.repeat(64) },
+  };
+  const html = renderComponent('ResultsView', [[baseLive, secondLive], baseLive, false, false, null, 'all', ''], {
+    selectedRunId: baseLive.run_id,
+    activeEvaluationId: baseLive.evaluation_id,
+    onSelectEvaluationId() {},
+    onOpenEvaluation() {},
+  });
+  assert.match(html, /Not directly comparable — task sets differ/);
+  assert.match(html, /\(different task set\)/);
+});
+
+test('groq session API key override works for Groq only without leaking into OpenRouter/OpenAI or storage', async () => {
+  const calls = [];
+  const storage = memoryStorage();
+  const state = [
+    'qwen/qwen3.8-27b', 2, 'fixture-openrouter-override', false, '', 0, null, [], false, null, null, null, [], null, false, 'fixture-groq-key',
+  ];
+  const fixture = evaluationFixture('qwen/qwen3.8-27b', {
+    state,
+    storage,
+    props: { reviewerKey: '' },
+    api: {
+      startEvaluation: async (id, payload, reviewer) => {
+        calls.push({ id, payload, reviewer });
+        return { evaluation_id: 'groq_live', status: 'completed', summary: { run_id: 'run_one', successful_requests: 2, failed_requests: 0 } };
+      },
+    },
+  });
+  await findNode(fixture.render(), node => node.type === 'form').props.onSubmit({ preventDefault() {} });
+  assert.equal(fixture.state[11].model.provider, 'groq');
+  await confirmEvaluation(fixture.render()).props.onClick();
+  assert.equal(calls.length, 1);
+  assert.equal(calls[0].payload.provider, 'groq');
+  assert.equal(calls[0].payload.api_key, 'fixture-groq-key');
+  assert.doesNotMatch(JSON.stringify(storage.getItem('visiproof_evaluation_requests') || ''), /fixture-groq-key/);
+
+  // Switching to OpenAI or OpenRouter never carries over fixture-groq-key
+  fixture.state[0] = 'gpt-6-luna';
+  await findNode(fixture.render(), node => node.type === 'form').props.onSubmit({ preventDefault() {} });
+  assert.match(fixture.state[6], /Direct OpenAI requires reviewer authorization/);
+  assert.equal(calls.length, 1);
+});
+
+test('custom model ID override applies cleanly for live OpenRouter models without mutating presets', async () => {
+  const calls = [];
+  const state = [
+    'google/gemini-2.5-flash', 2, 'fixture-openrouter-override', false, '', 0, null, [], false, null, null, null, [], null, false, '', 'openrouter/free',
+  ];
+  const fixture = evaluationFixture('google/gemini-2.5-flash', {
+    state,
+    props: { reviewerKey: '' },
+    api: {
+      startEvaluation: async (id, payload) => {
+        calls.push(payload);
+        return { evaluation_id: 'custom_ok', status: 'completed', summary: { run_id: 'run_one', successful_requests: 2, failed_requests: 0 } };
+      },
+    },
+  });
+  await findNode(fixture.render(), node => node.type === 'form').props.onSubmit({ preventDefault() {} });
+  assert.equal(fixture.state[11].model.id, 'openrouter/free');
+  await confirmEvaluation(fixture.render()).props.onClick();
+  assert.equal(calls.length, 1);
+  assert.equal(calls[0].model_id, 'openrouter/free');
+  assert.equal(calls[0].provider, 'openrouter');
+});
+
+test('google gemini session API key works for direct Gemini models without leaking to other providers', async () => {
+  const calls = [];
+  const storage = memoryStorage();
+  const state = [
+    'gemini-3.5-flash-lite', 2, 'fixture-openrouter-override', false, '', 0, null, [], false, null, null, null, [], null, false, 'fixture-groq-key', '', 'AIza-fixture-gemini-key',
+  ];
+  const fixture = evaluationFixture('gemini-3.5-flash-lite', {
+    state,
+    storage,
+    props: { reviewerKey: '' },
+    api: {
+      startEvaluation: async (id, payload) => {
+        calls.push(payload);
+        return { evaluation_id: 'gemini_live', status: 'completed', summary: { run_id: 'run_one', successful_requests: 2, failed_requests: 0 } };
+      },
+    },
+  });
+  await findNode(fixture.render(), node => node.type === 'form').props.onSubmit({ preventDefault() {} });
+  assert.equal(fixture.state[11].model.provider, 'gemini');
+  await confirmEvaluation(fixture.render()).props.onClick();
+  assert.equal(calls.length, 1);
+  assert.equal(calls[0].provider, 'gemini');
+  assert.equal(calls[0].model_id, 'gemini-3.5-flash-lite');
+  assert.equal(calls[0].api_key, 'AIza-fixture-gemini-key');
+  assert.doesNotMatch(JSON.stringify(storage.getItem('visiproof_evaluation_requests') || ''), /AIza-fixture-gemini-key|fixture-groq-key|fixture-openrouter-override/);
 });

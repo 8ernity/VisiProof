@@ -519,7 +519,7 @@ def retry_api(tmp_path, monkeypatch):
     from services.api.routers import evaluations
 
     storage = BenchmarkStorage(db_path=tmp_path / "retry.sqlite", data_dir=tmp_path / "artifacts")
-    run_dir = storage.get_run_dir("reliability")
+    run_dir = storage.ensure_run_dir("reliability")
     tasks, answers = evaluation_tasks(run_dir, ("yes", "failure", "yes", "rejected"))
     tasks[-1].validation_status = "rejected"
     storage.save_run(RunManifest(run_id="reliability", config={"seed": 42, "family": "charts"}),

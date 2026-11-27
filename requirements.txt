@@ -19,3 +19,5 @@ opencv-python-headless>=4.8.0
 python-dotenv>=1.0.0
 tqdm>=4.0.0
 zstandard>=0.22.0
+cairosvg>=2.7.0
+trace-tasks @ git+https://github.com/maveryn/trace.git@5657d0dd154f385ddc4053a89fc89b103af1a097

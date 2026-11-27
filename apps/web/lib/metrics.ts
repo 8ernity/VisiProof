@@ -24,7 +24,7 @@ export function acceptedDifficultyCounts(runs: RunSummary[]) {
 export function evaluationMode(evaluation: EvaluationSummary): "SIMULATED" | "LIVE" | "UNVERIFIED" {
   if (evaluation.is_mock === true || evaluation.provider_id === "mock" || evaluation.model_id === "mock_vision_v1") return "SIMULATED";
   if (evaluation.is_mock === false && evaluation.evaluation_mode === "live" &&
-      ["openrouter", "openai", "groq"].includes(evaluation.provider_id ?? "") && evaluation.successful_requests > 0) return "LIVE";
+      ["openrouter", "openai", "groq", "gemini"].includes(evaluation.provider_id ?? "") && evaluation.successful_requests > 0) return "LIVE";
   return "UNVERIFIED";
 }
 

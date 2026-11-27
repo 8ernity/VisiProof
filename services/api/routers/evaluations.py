@@ -2,28 +2,66 @@
 
 from __future__ import annotations
 
+import asyncio
 import hashlib
 import json
 import os
+import threading
 import uuid
 from typing import Any, Dict, List, Optional
-from fastapi import APIRouter, Header, HTTPException
+from fastapi import APIRouter, Header, HTTPException, Query
 from pydantic import BaseModel, ConfigDict, Field
 
-from packages.benchmark.evaluator import (BaseVisionProvider, DEFAULT_MODEL_IDS, MockVisionProvider,
-    MultimodalEvaluator, OpenAIVisionProvider, OpenRouterVisionProvider, GroqVisionProvider, task_request_provenance)
+from packages.benchmark.evaluator import (BaseVisionProvider, DEFAULT_MODEL_IDS, GeminiVisionProvider,
+    MockVisionProvider, MultimodalEvaluator, OpenAIVisionProvider, OpenRouterVisionProvider,
+    GroqVisionProvider, select_evaluation_tasks, task_request_provenance)
 from packages.benchmark.evaluation_runner import (CheckpointEvaluationRunner, build_checkpoint_plan, validate_checkpoint_inputs)
 from packages.benchmark.schemas import EvaluationSummary, TaskRecord, public_task_set_sha256
 from packages.benchmark.storage import BenchmarkStorage, EvaluationConflict
 from services.api.config import settings
-from services.api.dependencies import check_reviewer_credentials
+from services.api.dependencies import check_reviewer_credentials, require_reviewer_auth
 
 router = APIRouter(tags=["Evaluations"])
 storage = BenchmarkStorage(db_path=settings.db_path, data_dir=settings.data_dir)
 
+_live_eval_lock = threading.Lock()
+_active_live_evaluations = 0
+
+
+def _enforce_evaluation_auth(x_reviewer_key: Optional[str], authorization: Optional[str]) -> None:
+    if settings.requires_evaluation_auth():
+        require_reviewer_auth(x_reviewer_key, authorization)
+
+
+def _check_live_limits(provider_id: str, task_count: int) -> None:
+    if provider_id == "mock":
+        return
+    if task_count > settings.max_live_tasks_per_evaluation:
+        raise HTTPException(
+            status_code=400,
+            detail=f"Requested {task_count} tasks exceeds live evaluation limit of {settings.max_live_tasks_per_evaluation}.",
+        )
+    if hasattr(storage, "recent_live_usage"):
+        usage = storage.recent_live_usage(settings.live_rate_window_seconds)
+        if usage["requests"] + task_count > settings.max_live_requests_per_window:
+            raise HTTPException(
+                status_code=429,
+                detail="Deployment live provider request rate quota exceeded for the current window.",
+            )
+        if settings.max_live_tokens_budget > 0 and usage["tokens"] >= settings.max_live_tokens_budget:
+            raise HTTPException(
+                status_code=429,
+                detail="Deployment live provider token budget has been reached.",
+            )
+
 
 class EvaluationRequest(BaseModel):
-    model_id: Optional[str] = Field(default=None, min_length=1)
+    model_id: Optional[str] = Field(
+        default=None,
+        min_length=1,
+        max_length=160,
+        pattern=r"^[A-Za-z0-9][A-Za-z0-9._:/+-]{0,159}$",
+    )
     provider: str = "mock"
     api_key: Optional[str] = Field(default=None, description="Never stored or logged")
     sample_size: Optional[int] = Field(default=None, ge=1, le=100)
@@ -56,14 +94,33 @@ def request_fingerprint(run_id: str, request: EvaluationRequest, provider_id: st
 def initialized_provider(provider_id: str, model_id: str, api_key: Optional[str], reviewer_key, authorization) -> BaseVisionProvider:
     if provider_id == "mock":
         return MockVisionProvider()
-    provider_classes = {"openrouter": OpenRouterVisionProvider, "openai": OpenAIVisionProvider, "groq": GroqVisionProvider}
+    provider_classes = {
+        "openrouter": OpenRouterVisionProvider,
+        "openai": OpenAIVisionProvider,
+        "groq": GroqVisionProvider,
+        "gemini": GeminiVisionProvider,
+    }
     if provider_id not in provider_classes:
-        raise HTTPException(status_code=400, detail="Unsupported provider. Use 'mock', 'openrouter', 'openai', or 'groq'.")
+        raise HTTPException(status_code=400, detail="Unsupported provider. Use 'mock', 'openrouter', 'openai', 'groq', or 'gemini'.")
     provider_class = provider_classes[provider_id]
     if not api_key:
         if not check_reviewer_credentials(reviewer_key, authorization):
-            raise HTTPException(status_code=403, detail=f"Reviewer authorization required to use server-funded {provider_class.provider_name} API credentials. "
-                "Supply 'X-Reviewer-Key' header or provide your own 'api_key' in the request.")
+            if reviewer_key or authorization:
+                raise HTTPException(
+                    status_code=403,
+                    detail=(
+                        f"Reviewer authorization failed for server-funded {provider_class.provider_name} credentials: "
+                        "the supplied Reviewer Key does not match the server's REVIEWER_API_KEY "
+                        f"(enter {provider_class.api_key_env} in the provider API key field instead, not in Reviewer Key)."
+                    ),
+                )
+            raise HTTPException(
+                status_code=403,
+                detail=(
+                    f"Reviewer authorization required to use server-funded {provider_class.provider_name} API credentials. "
+                    "Supply 'X-Reviewer-Key' header or provide your own 'api_key' in the request."
+                ),
+            )
         key = os.environ.get(provider_class.api_key_env, "").strip()
     else:
         key = api_key.strip()
@@ -79,13 +136,32 @@ def evaluation_response(record: dict, *, replayed=False) -> dict:
 
 
 async def execute_plan(evaluation_id: str, provider: BaseVisionProvider) -> dict:
+    global _active_live_evaluations
+    is_live = getattr(provider, "provider_id", "mock") != "mock"
+    if is_live:
+        with _live_eval_lock:
+            if _active_live_evaluations >= max(1, settings.max_concurrent_live_evaluations):
+                raise HTTPException(
+                    status_code=429,
+                    detail="Too many concurrent live evaluations in progress. Retry or resume once active jobs finish.",
+                )
+            _active_live_evaluations += 1
     try:
-        result = await CheckpointEvaluationRunner(storage, MultimodalEvaluator(provider)).run(evaluation_id)
+        result = await asyncio.wait_for(
+            CheckpointEvaluationRunner(storage, MultimodalEvaluator(provider)).run(evaluation_id),
+            timeout=max(5.0, settings.max_evaluation_duration_seconds),
+        )
         return evaluation_response(result)
+    except asyncio.TimeoutError:
+        raise HTTPException(status_code=504, detail="Evaluation timed out; committed progress is retained for explicit recovery.")
     except EvaluationConflict as error:
         raise HTTPException(status_code=409, detail=str(error))
     except Exception:
         raise HTTPException(status_code=500, detail="Evaluation interrupted; committed progress is retained for explicit recovery.")
+    finally:
+        if is_live:
+            with _live_eval_lock:
+                _active_live_evaluations = max(0, _active_live_evaluations - 1)
 
 
 def retry_tasks(run_id: str, request: EvaluationRequest, provider_id: str, model_id: str, tasks: List[TaskRecord]):
@@ -144,9 +220,10 @@ def retry_tasks(run_id: str, request: EvaluationRequest, provider_id: str, model
 @router.post("/api/v1/runs/{run_id}/evaluations", response_model=Dict[str, Any])
 async def create_evaluation(run_id: str, request: EvaluationRequest,
     x_reviewer_key: Optional[str] = Header(None, alias="X-Reviewer-Key"), authorization: Optional[str] = Header(None, alias="Authorization")):
+    _enforce_evaluation_auth(x_reviewer_key, authorization)
     provider_id = request.provider.lower()
     if provider_id not in DEFAULT_MODEL_IDS:
-        raise HTTPException(status_code=400, detail="Unsupported provider. Use 'mock', 'openrouter', 'openai', or 'groq'.")
+        raise HTTPException(status_code=400, detail="Unsupported provider. Use 'mock', 'openrouter', 'openai', 'groq', or 'gemini'.")
     model_id = request.model_id or DEFAULT_MODEL_IDS[provider_id]
     if request.retry_failed_from and request.retry_uncertain_from:
         raise HTTPException(status_code=400, detail="Choose either failed or uncertain retry, not both.")
@@ -163,11 +240,19 @@ async def create_evaluation(run_id: str, request: EvaluationRequest,
     run_meta = storage.get_run(run_id)
     if not run_meta:
         raise HTTPException(status_code=404, detail=f"Run '{run_id}' not found.")
-    limit = 100 if request.retry_failed_from or request.retry_uncertain_from else request.sample_size or 100
-    tasks = [TaskRecord(**task) for task in storage.get_tasks(run_id, limit=limit, accepted_only=True)]
-    if not tasks:
+    is_retry = bool(request.retry_failed_from or request.retry_uncertain_from)
+    pool_limit = 500
+    all_accepted = [TaskRecord(**task) for task in storage.get_tasks(run_id, limit=pool_limit, accepted_only=True)]
+    if not all_accepted:
         raise HTTPException(status_code=400, detail="No accepted tasks available in this run to evaluate.")
-    tasks, parent, retry_kind = retry_tasks(run_id, request, provider_id, model_id, tasks)
+    sampling_meta: Optional[Dict[str, Any]] = None
+    if is_retry:
+        tasks, parent, retry_kind = retry_tasks(run_id, request, provider_id, model_id, all_accepted)
+    else:
+        requested_count = request.sample_size or len(all_accepted)
+        tasks, sampling_meta = select_evaluation_tasks(all_accepted, requested_count)
+        parent, retry_kind = None, None
+    _check_live_limits(provider_id, len(tasks))
     provider = initialized_provider(provider_id, model_id, request.api_key, x_reviewer_key, authorization)
     try:
         plan = build_checkpoint_plan(tasks, storage.get_answer_key_map(run_id), storage.get_run_dir(run_id))
@@ -175,6 +260,8 @@ async def create_evaluation(run_id: str, request: EvaluationRequest,
         provenance = {"source": "evaluation_engine", "requested_model_id": model_id, "request_policy": "one_attempt_per_task",
             "dataset_sha256": run_meta.get("dataset_sha256"), "dataset_version": run_meta.get("dataset_version"),
             "generator_version": run_meta["pipeline_version"], "generation_seed": run_meta["config"].get("seed")}
+        if sampling_meta is not None:
+            provenance["sampling"] = sampling_meta
         if parent:
             provenance[f"retry_{retry_kind}_from"] = parent["evaluation_id"]
             if retry_kind == "uncertain":
@@ -194,7 +281,12 @@ async def create_evaluation(run_id: str, request: EvaluationRequest,
 
 
 @router.get("/api/v1/evaluation-requests/{client_request_id}", response_model=Dict[str, Any])
-async def get_evaluation_request(client_request_id: str):
+async def get_evaluation_request(
+    client_request_id: str,
+    x_reviewer_key: Optional[str] = Header(None, alias="X-Reviewer-Key"),
+    authorization: Optional[str] = Header(None, alias="Authorization"),
+):
+    _enforce_evaluation_auth(x_reviewer_key, authorization)
     record = storage.get_evaluation_by_client_request_id(client_request_id)
     if not record:
         raise HTTPException(status_code=404, detail="The evaluation request was not found.")
@@ -204,6 +296,7 @@ async def get_evaluation_request(client_request_id: str):
 @router.post("/api/v1/evaluations/{evaluation_id}/resume", response_model=Dict[str, Any])
 async def resume_evaluation(evaluation_id: str, request: ResumeRequest,
     x_reviewer_key: Optional[str] = Header(None, alias="X-Reviewer-Key"), authorization: Optional[str] = Header(None, alias="Authorization")):
+    _enforce_evaluation_auth(x_reviewer_key, authorization)
     if not request.confirmed:
         raise HTTPException(status_code=400, detail="Explicit confirmation is required to recover this evaluation.")
     record = storage.get_evaluation(evaluation_id)
@@ -215,12 +308,19 @@ async def resume_evaluation(evaluation_id: str, request: ResumeRequest,
         raise HTTPException(status_code=409, detail="Another worker owns the active evaluation lease.")
     if not record["resume_available"]:
         return evaluation_response(record)
+    pending_count = (record.get("checkpoint_counts") or {}).get("pending", 0)
+    _check_live_limits(record["provider_id"], pending_count)
     provider = initialized_provider(record["provider_id"], record["model_id"], request.api_key, x_reviewer_key, authorization)
     return await execute_plan(evaluation_id, provider)
 
 
 @router.get("/api/v1/evaluations/{evaluation_id}", response_model=Dict[str, Any])
-async def get_evaluation_details(evaluation_id: str):
+async def get_evaluation_details(
+    evaluation_id: str,
+    x_reviewer_key: Optional[str] = Header(None, alias="X-Reviewer-Key"),
+    authorization: Optional[str] = Header(None, alias="Authorization"),
+):
+    _enforce_evaluation_auth(x_reviewer_key, authorization)
     data = storage.get_evaluation(evaluation_id)
     if not data:
         raise HTTPException(status_code=404, detail=f"Evaluation '{evaluation_id}' not found.")
@@ -228,7 +328,16 @@ async def get_evaluation_details(evaluation_id: str):
 
 
 @router.get("/api/v1/runs/{run_id}/evaluations", response_model=List[Dict[str, Any]])
-async def list_run_evaluations(run_id: str):
+async def list_run_evaluations(
+    run_id: str,
+    limit: int = Query(100, ge=1, le=500),
+    offset: int = Query(0, ge=0),
+    x_reviewer_key: Optional[str] = Header(None, alias="X-Reviewer-Key"),
+    authorization: Optional[str] = Header(None, alias="Authorization"),
+):
+    _enforce_evaluation_auth(x_reviewer_key, authorization)
     if not storage.get_run(run_id):
         raise HTTPException(status_code=404, detail=f"Run '{run_id}' not found.")
-    return storage.list_evaluations_for_run(run_id)
+    if limit == 100 and offset == 0:
+        return storage.list_evaluations_for_run(run_id)
+    return storage.list_evaluations_for_run(run_id, limit=limit, offset=offset)

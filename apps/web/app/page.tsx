@@ -16,8 +16,6 @@ import {
   RunSummary,
 } from "../lib/api";
 
-const REVIEWER_KEY_STORAGE = "visiproof_reviewer_key";
-const API_KEY_STORAGE = "visiproof_openrouter_key";
 const FORMAT_STORAGE = "visiproof_default_format";
 const THEME_STORAGE = "visiproof_theme";
 const RUN_STORAGE = "visiproof_selected_run";
@@ -136,15 +134,9 @@ export default function MainPage() {
     }
   }, [theme]);
 
-  // Load session storage settings on mount
+  // Load non-secret workspace preferences from session storage on mount (credentials stay strictly in memory)
   useEffect(() => {
     try {
-      const storedReviewerKey = sessionStorage.getItem(REVIEWER_KEY_STORAGE);
-      if (storedReviewerKey) setReviewerKey(storedReviewerKey);
-
-      const storedApiKey = sessionStorage.getItem(API_KEY_STORAGE);
-      if (storedApiKey) setApiKeyOverride(storedApiKey);
-
       const storedFormat = sessionStorage.getItem(FORMAT_STORAGE) as "jsonl" | "parquet" | null;
       if (storedFormat === "jsonl" || storedFormat === "parquet") {
         setDefaultFormat(storedFormat);
@@ -163,24 +155,10 @@ export default function MainPage() {
 
   const handleUpdateReviewerKey = useCallback((key: string) => {
     setReviewerKey(key);
-    try {
-      if (key) {
-        sessionStorage.setItem(REVIEWER_KEY_STORAGE, key);
-      } else {
-        sessionStorage.removeItem(REVIEWER_KEY_STORAGE);
-      }
-    } catch {}
   }, []);
 
   const handleUpdateApiKeyOverride = useCallback((key: string) => {
     setApiKeyOverride(key);
-    try {
-      if (key) {
-        sessionStorage.setItem(API_KEY_STORAGE, key);
-      } else {
-        sessionStorage.removeItem(API_KEY_STORAGE);
-      }
-    } catch {}
   }, []);
 
   const handleUpdateDefaultFormat = useCallback((format: "jsonl" | "parquet") => {

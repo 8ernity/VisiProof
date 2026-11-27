@@ -6,6 +6,8 @@
 
 **Public hosted demo (only after security gate):** HTTPS reverse proxy, authenticated reviewer and paid evaluation access, isolated bounded image worker, CORS exact origin, secure secret management, persistent data volume, backup and cleanup. Do not expose API/docs/private file directories by default.
 
+**Next.js proxy configuration (`apps/web/next.config.js`):** Configure `API_ORIGIN` (or `API_HOST` / `API_PORT`, server-side only; defaults to `http://127.0.0.1:8000`) and `NEXT_PROXY_TIMEOUT_MS` (defaults to `300000` ms) so multi-task generation requests do not drop prematurely. Set `WEB_ORIGIN` and `ALLOWED_ORIGINS` on FastAPI for deployed CORS origins.
+
 ## Runtime packaging
 
 - Container may package the **app source only** with locked Python/Node dependencies; do not bake model provider secrets or private datasets into images.

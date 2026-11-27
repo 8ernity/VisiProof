@@ -292,3 +292,108 @@ def test_real_small_blurred_flaws_are_judged_by_measured_visibility(blur):
         rejected += not valid
     if blur == "none":
         assert rejected == 0
+
+
+def test_rendered_challenge_verification_rejects_tampering(tmp_path):
+    """Phase 3 negative tests: final rendered PNG must be verified independently for overlays and integrity."""
+    import cv2
+
+    scene = fixture_scene()
+    validator, factory = IndependentDefectValidator(), DefectQuestionFactory()
+
+    # 1. Remove Target A marker by passing unannotated scene RGB as the rendered challenge image
+    task, key, challenge = factory.generate_task(scene, "identification", 1, task_id="t_target")
+    ok, rep = validator.verify_rendered_challenge(scene, task, rendered_image=challenge)
+    assert ok, rep
+    bad_no_marker = scene.rgb_image.copy()
+    ok, rep = validator.verify_rendered_challenge(scene, task, rendered_image=bad_no_marker)
+    assert not ok
+    assert rep["marker_annotations_visible"]["status"] == "failed"
+
+    # 2. Remove Defect B's caption box in comparison task
+    task_cmp, key_cmp, ch_cmp = factory.generate_task(scene, "comparison", 1, task_id="t_cmp")
+    ok, rep = validator.verify_rendered_challenge(scene, task_cmp, rendered_image=ch_cmp)
+    assert ok, rep
+    # Erase the second white box (closest to defect B centroid (97, 89))
+    diff = np.any(ch_cmp != scene.rgb_image, axis=2)
+    white_diff = (np.all(ch_cmp >= 245, axis=2) & diff).astype(np.uint8)
+    num_l, comp_labels, stats, _ = cv2.connectedComponentsWithStats(white_diff, connectivity=8)
+    assert num_l >= 3
+    box_list = [(i, stats[i][0], stats[i][1], stats[i][2], stats[i][3]) for i in range(1, num_l) if stats[i][2] >= 20]
+    box_b = max(box_list, key=lambda b: b[1] + b[2])
+    ch_missing_b = ch_cmp.copy()
+    bx, by, bw, bh = box_b[1:]
+    ch_missing_b[max(0, by - 40):by + bh + 40, max(0, bx - 40):bx + bw + 40] = scene.rgb_image[
+        max(0, by - 40):by + bh + 40, max(0, bx - 40):bx + bw + 40
+    ]
+    ok, rep = validator.verify_rendered_challenge(scene, task_cmp, rendered_image=ch_missing_b)
+    assert not ok
+    assert rep["marker_annotations_visible"]["status"] == "failed"
+
+    # 3. Shift Zone 1 region outline away from expected region_box_xywh
+    task_reg, key_reg, ch_reg = factory.generate_task(scene, "region", 1, task_id="t_reg")
+    rx, ry, rw, rh = key_reg["oracle_inputs"]["region_box_xywh"]
+    ch_shifted = ch_reg.copy()
+    # Restore top & bottom border lines of Zone 1 back to scene pixels so perimeter check fails
+    ch_shifted[ry, rx:rx + rw + 1] = scene.rgb_image[ry, rx:rx + rw + 1]
+    ch_shifted[ry + rh, rx:rx + rw + 1] = scene.rgb_image[ry + rh, rx:rx + rw + 1]
+    ch_shifted[ry:ry + rh + 1, rx] = scene.rgb_image[ry:ry + rh + 1, rx]
+    ch_shifted[ry:ry + rh + 1, rx + rw] = scene.rgb_image[ry:ry + rh + 1, rx + rw]
+    ok, rep = validator.verify_rendered_challenge(scene, task_reg, rendered_image=ch_shifted)
+    assert not ok
+    assert rep["region_overlay_geometry"]["status"] == "failed"
+
+    # 4. Obscure a defect in rendered image
+    ch_obscured = ch_cmp.copy()
+    ch_obscured[22:28, 22:28] = (255, 255, 255)
+    ok, rep = validator.verify_rendered_challenge(scene, task_cmp, rendered_image=ch_obscured)
+    assert not ok
+    assert rep["defect_evidence_unobscured"]["status"] == "failed"
+
+    # 5. Saved PNG corruption and post-validation byte tampering
+    png_path = tmp_path / "challenge.png"
+    cv2.imwrite(str(png_path), cv2.cvtColor(challenge, cv2.COLOR_RGB2BGR))
+    expected_sha = hashlib.sha256(png_path.read_bytes()).hexdigest()
+    ok, rep = validator.verify_rendered_challenge(
+        scene, task, rendered_image_path=png_path, expected_file_sha256=expected_sha
+    )
+    assert ok, rep
+
+    # Modify saved PNG bytes after recording SHA
+    png_path.write_bytes(png_path.read_bytes() + b"\x00extra")
+    ok, rep = validator.verify_rendered_challenge(
+        scene, task, rendered_image_path=png_path, expected_file_sha256=expected_sha
+    )
+    assert not ok
+    assert rep["rendered_image_hash_match"]["status"] == "failed"
+
+    # Corrupt PNG completely
+    png_path.write_bytes(b"not-a-valid-png")
+    ok, rep = validator.verify_rendered_challenge(
+        scene, task, rendered_image_path=png_path, expected_file_sha256=expected_sha
+    )
+    assert not ok
+    assert rep["rendered_image_valid"]["status"] == "failed"
+
+    # 6. Alter annotation coordinates (paint ungrounded box far from Target A with no connector)
+    ch_ungrounded = scene.rgb_image.copy()
+    cv2.rectangle(ch_ungrounded, (70, 5), (120, 22), (255, 255, 255), -1)
+    cv2.putText(ch_ungrounded, "Target A", (73, 16), cv2.FONT_HERSHEY_SIMPLEX, 0.25, (100, 25, 0), 1, cv2.LINE_AA)
+    ok, rep = validator.verify_rendered_challenge(scene, task, rendered_image=ch_ungrounded)
+    assert not ok
+    assert rep["marker_coordinate_grounding"]["status"] == "failed"
+
+
+def test_validator_has_no_runtime_dependency_on_questions_module():
+    """Phase 4: validation.py must verify contracts independently without importing .questions."""
+    import ast
+    import inspect
+    import packages.benchmark.defects.validation as validation_mod
+
+    source = inspect.getsource(validation_mod)
+    tree = ast.parse(source)
+    for node in ast.walk(tree):
+        if isinstance(node, ast.ImportFrom):
+            assert node.module != "questions", "validation.py must not import from .questions"
+        elif isinstance(node, ast.Import):
+            assert not any("questions" in alias.name for alias in node.names)

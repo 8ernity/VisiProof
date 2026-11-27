@@ -11,17 +11,10 @@ Integrates analog gauge reading benchmarks with 5-level difficulty progression:
 from __future__ import annotations
 
 import hashlib
-import sys
 from pathlib import Path
-from typing import Any, Dict, List, Optional, Tuple
+from typing import List, Optional, Tuple
 
-# Ensure gauge generator is importable
-PROJECT_ROOT = Path(__file__).resolve().parent.parent.parent.parent
-GAUGE_DIR = PROJECT_ROOT / "research" / "grip" / "Dataset" / "gauge_reading_dataset_3000"
-if str(GAUGE_DIR) not in sys.path:
-    sys.path.insert(0, str(GAUGE_DIR))
-
-from generate_gauge_reading_dataset import make_scene, render as render_gauge
+from .vendor.generate_gauge_reading_dataset import make_scene, render as render_gauge
 from .grip_validator import GripValidationAdapter
 from ..schemas import AnswerKeyRecord, TaskRecord, ValidationReportRecord
 

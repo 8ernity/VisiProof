@@ -48,3 +48,21 @@ data/images/
 *.swo
 .DS_Store
 Thumbs.db
+
+# Internal Reports, Plans & Agent/Team Markdown Files
+FINAL_VERIFICATION_REPORT.md
+INTEGRATION_PLAN.md
+TEAM_SPLIT_VERIFICATION_REPORT.md
+VISIPROOF_FINAL_REFINEMENT_REPORT.md
+docs/*.md
+!docs/API.md
+!docs/ARCHITECTURE.md
+!docs/DATA_SCHEMA.md
+!docs/DEPLOYMENT.md
+!docs/SECURITY.md
+!docs/SETUP.md
+!docs/TESTING.md
+!docs/THIRD_PARTY.md
+docs/team/
+research/
+Visual_Task_Factory_Audit_Report.*

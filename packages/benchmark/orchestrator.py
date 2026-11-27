@@ -10,10 +10,11 @@ from __future__ import annotations
 import datetime
 import hashlib
 import json
+import shutil
 import uuid
 from functools import cached_property
 from pathlib import Path
-from typing import Any, Dict, List, Optional, Tuple
+from typing import Dict, List, Optional
 import cv2
 import numpy as np
 
@@ -99,7 +100,17 @@ class BenchmarkOrchestrator:
     def generate_run(self, spec: GenerationSpec, run_id: Optional[str] = None) -> RunManifest:
         """Execute a complete generation run based on the given specification."""
         run_id = run_id or f"run_{datetime.datetime.now().strftime('%Y%m%d_%H%M%S')}_{uuid.uuid4().hex[:6]}"
-        run_dir = self.storage.get_run_dir(run_id)
+        run_dir_existed = self.storage.get_run_dir(run_id, create=False).exists()
+        run_dir = self.storage.ensure_run_dir(run_id)
+        try:
+            return self._execute_generation(spec, run_id, run_dir)
+        except Exception:
+            # Prevent partial failed runs from leaving orphaned artifacts on disk
+            if not run_dir_existed:
+                shutil.rmtree(run_dir, ignore_errors=True)
+            raise
+
+    def _execute_generation(self, spec: GenerationSpec, run_id: str, run_dir: Path) -> RunManifest:
         images_dir = run_dir / "images"
         images_dir.mkdir(parents=True, exist_ok=True)
 
@@ -247,10 +258,20 @@ class BenchmarkOrchestrator:
                     img_full_path = images_dir / img_filename
                     img_sha = _write_png(img_full_path, challenge_img, rgb=True)
 
-                    # Independent validation check
+                    # Independent validation check (preserve 3-arg contract for validator compatibility)
                     is_valid, report_dict = self.validator.validate_task_and_answer(
                         scene=scene, task=task_dict, key=key_dict
                     )
+                    if hasattr(self.validator, "verify_rendered_challenge"):
+                        render_ok, render_checks = self.validator.verify_rendered_challenge(
+                            scene,
+                            task_dict,
+                            rendered_image_path=img_full_path,
+                            expected_file_sha256=img_sha,
+                        )
+                        report_dict.setdefault("checks", {}).update(render_checks)
+                        is_valid = bool(is_valid and render_ok)
+                        report_dict["status"] = "passed" if is_valid else "rejected"
 
                     val_checks = []
                     for c_name, c_res in report_dict.get("checks", {}).items():

@@ -16,9 +16,9 @@ This is a **license review worksheet**, not legal approval to copy everything fr
 ### Member 2 implementation review — 2026-11-23
 
 - The four substrate renderers, five semantic defect renderers, AutoDefect-compatible wrapper and IndustrialDefect-compatible anomaly methods are original in-project NumPy/OpenCV implementations. No upstream source, texture asset, model weight or dataset was copied. The retained adapter names describe interface compatibility. CutPaste/scar/texture outputs are generic anomalies, not verified semantic defect classes.
-- Existing TRACE source-only checkout: `https://github.com/maveryn/trace`, commit `5657d0dd154f385ddc4053a89fc89b103af1a097`; root `LICENSE` inspected, Apache-2.0. Its existing notices remain in the sparse checkout. The adapter adapts a supported scene for maximum/minimum questions without changing upstream source.
-- Existing GRIP source-only checkout: `https://github.com/bilaljawaid980/Geomatric-Reasoning-Benchmark-Dataset`, commit `0681023279aec945228b44077ce20332d38fdded`; root `LICENSE` inspected, MIT. Only gauge Python sources and root metadata are checked out; no image corpus or LFS data downloaded.
-- Those two pinned source trees have no local source changes. Other historical research gitlinks were not used for this implementation. This review does not establish grants for uninspected third-party assets or official MMAD evaluation results.
+- Existing TRACE dependency: `trace-tasks` pinned in `requirements.txt` (`git+https://github.com/maveryn/trace.git@5657d0dd154f385ddc4053a89fc89b103af1a097`, Apache-2.0). The adapter adapts a supported scene for maximum/minimum questions without changing upstream source.
+- Minimal GRIP gauge script: `packages/benchmark/adapters/vendor/generate_gauge_reading_dataset.py` (with `GRIP_LICENSE.txt`, MIT) sourced from `https://github.com/bilaljawaid980/Geomatric-Reasoning-Benchmark-Dataset` commit `0681023279aec945228b44077ce20332d38fdded`; no image corpus or cloned repo retained.
+- Minimal sample dataset CSV: `packages/benchmark/adapters/vendor/country_wise_latest.csv` (with `CODE_BASED_SYNTHETIC_LICENSE.txt`, MIT) sourced from commit `174f180175f0063ed0f81cb1690746c437a29fae` without retaining the cloned repo.
 
 For each imported source or asset record: `repository or URL`, `pinned commit or version`, `file paths`, `license text`, `copyright author`, `modifications`, `dependencies`, `data rights`, `redistribution allowed?`, `human approver`, `review date`.
 

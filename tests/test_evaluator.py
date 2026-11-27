@@ -194,3 +194,112 @@ def test_missing_data_accuracy_handling():
     assert summary.successful_requests == 0
     assert summary.failed_requests == 1
     assert summary.accuracy is None, "Accuracy must be None when 0 requests succeed, never 0.0%!"
+
+
+@pytest.mark.parametrize(
+    "predicted,reference,expected",
+    [
+        ("3", "3", True),
+        ("There are not 3 defects.", "3", False),
+        ("There are 3 or 4 defects.", "3", False),
+        ("Possibly 3 defects.", "3", False),
+        ("Approx 3 defects.", "3", False),
+        ("I counted 4 defects, not 3.", "3", False),
+        ("I don't think the answer is: 3", "3", False),
+        ("100", "10", False),
+        ("2 defects are visible.", "2", True),
+        ("Final answer: 2", "2", True),
+        ("It is not 3, the final answer is: 2", "2", True),
+    ],
+)
+def test_numeric_contradiction_and_uncertainty_regressions(predicted, reference, expected):
+    assert score_prediction(predicted, reference, answer_type="number") is expected
+
+
+@pytest.mark.parametrize(
+    "predicted,reference,expected",
+    [
+        ("Yes", "yes", True),
+        ("No", "no", True),
+        ("No, actually yes.", "no", False),
+        ("Yes or no.", "yes", False),
+        ("Not yes.", "yes", False),
+        ("The answer is definitely no.", "no", True),
+        ("I cannot determine whether yes or no.", "yes", False),
+        ("Yes?", "yes", False),
+    ],
+)
+def test_boolean_contradiction_and_polarity_regressions(predicted, reference, expected):
+    assert score_prediction(predicted, reference, answer_type="boolean") is expected
+
+
+@pytest.mark.parametrize(
+    "predicted,reference,answer_type,expected",
+    [
+        ("scratch", "crack", "label", False),
+        ("upper-left", "lower-left", "choice", False),
+        ("Defect A", "Defect B", "choice", False),
+        ("scratch and crack", "scratch", "label", False),
+        ("top-left and top-right", "top-left", "choice", False),
+        ("lower half, actually upper half", "upper half", "choice", False),
+        ("Not Defect A", "Defect A", "choice", False),
+        ("Possibly Defect A", "Defect A", "choice", False),
+        ("top left", "top-left", "choice", True),
+        ("Definitely lower half.", "lower half", "choice", True),
+    ],
+)
+def test_categorical_and_spatial_ambiguity_regressions(predicted, reference, answer_type, expected):
+    assert score_prediction(predicted, reference, answer_type=answer_type) is expected
+
+
+@pytest.mark.parametrize(
+    "predicted,reference,answer_type,expected_parsed,expected_score",
+    [
+        ('```json\n{\n"annotation": [343, 333],\n"answer": "Asti"\n}\n```', "Asti", "label", "Asti", True),
+        ('{"annotation":[420,180],"answer":"Asti"}', "Asti", "label", "Asti", True),
+        ('```json\n{\n"annotation": [343, 333],\n"answer": "Vix"\n}\n```', "Less", "label", "Vix", False),
+        ('```\n3\n```', "3", "number", "3", True),
+        ('```\n```', "3", "number", "", False),
+        ('```json\n{"answer": "not 3"}\n```', "3", "number", "not 3", False),
+        ('```json\n{"answer": "top-left and top-right"}\n```', "top-left", "choice", "top-left and top-right", False),
+    ],
+)
+def test_json_and_fenced_answer_parsing(predicted, reference, answer_type, expected_parsed, expected_score):
+    assert parse_model_answer(predicted, answer_type=answer_type) == expected_parsed
+    assert score_prediction(predicted, reference, answer_type=answer_type) is expected_score
+
+
+def test_reasoning_budget_exhausted_reports_explicit_diagnostic(tmp_path, monkeypatch):
+    import httpx
+    from PIL import Image
+    from packages.benchmark.evaluator import OpenRouterVisionProvider
+
+    img = tmp_path / "img.png"
+    Image.new("RGB", (32, 32), (10, 20, 30)).save(img)
+
+    class FakeClient:
+        def __init__(self, **kwargs):
+            pass
+
+        async def __aenter__(self):
+            return self
+
+        async def __aexit__(self, *args):
+            return False
+
+        async def post(self, url, headers, json):
+            return httpx.Response(200, json={
+                "model": "nvidia/nemotron-3.5-super-vl:free",
+                "choices": [{
+                    "finish_reason": "length",
+                    "message": {"content": "", "reasoning": "long internal chain of thought..."},
+                }],
+                "usage": {"total_tokens": 900},
+            })
+
+    monkeypatch.setattr(httpx, "AsyncClient", FakeClient)
+    provider = OpenRouterVisionProvider("nvidia/nemotron-3.5-super-vl:free", api_key="sk-or-test")
+    content, _, tokens, err = asyncio.run(provider.predict(img, "How many defects?"))
+    assert content == ""
+    assert tokens == 900
+    assert "internal reasoning" in (err or "") and "finish_reason=length" in (err or "")
